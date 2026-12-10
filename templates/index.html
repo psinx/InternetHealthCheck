@@ -314,7 +314,7 @@
 
         <section class="content">
             <!-- Fetch Error Callout (hidden unless status.json fails to load) -->
-            <div id="fetch-error-banner" class="callout callout-danger" style="display: none;">
+            <div id="fetch-error-banner" class="callout callout-danger" role="alert" aria-live="polite" style="display: none;">
                 <h4 style="margin-top: 0;"><i class="fa fa-exclamation-circle"></i> Unable to Load Telemetry</h4>
                 <p id="fetch-error-msg" style="margin-bottom: 0;">Could not fetch status.json from the Pi-hole web server. Retrying automatically...</p>
             </div>
@@ -410,7 +410,7 @@
                             <div id="node-cloudflare-desc" class="node-status-desc">Pending</div>
                         </div>
                     </div>
-                    <div id="remediation-callout" class="callout callout-warning" style="display: none; margin: 12px 0 0 0;">
+                    <div id="remediation-callout" class="callout callout-warning" role="alert" aria-live="polite" style="display: none; margin: 12px 0 0 0;">
                         <h4 id="remediation-title" style="margin: 0 0 4px 0; font-size: 1em; font-weight: 700;"><i class="fa fa-wrench"></i> Recommended Actions</h4>
                         <ul id="remediation-list" class="remediation-list"></ul>
                     </div>
@@ -519,6 +519,6 @@
 
 <script src="/admin/vendor/jquery/jquery.min.js"></script>
 <script src="/admin/vendor/adminLTE/adminlte.min.js"></script>
-<script src="/app.js?v=4.0"></script>
+<script src="/app.js?v=4.0.1"></script>
 </body>
 </html>

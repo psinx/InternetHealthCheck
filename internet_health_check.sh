@@ -40,13 +40,14 @@ TAG="[INTERNET-HEALTH-CHECK]"
 
 if [[ -z "${DEFAULT_RAM_DIR:-}" ]]; then
     if [[ -d "/tmp" && "$(df -PT /tmp 2>/dev/null | awk 'NR==2{print $2}')" == "tmpfs" ]]; then
-        DEFAULT_RAM_DIR="/tmp"
+        DEFAULT_RAM_DIR="/tmp/internet-health-check"
     elif [[ -d "/dev/shm" ]]; then
         DEFAULT_RAM_DIR="/dev/shm"
     else
-        DEFAULT_RAM_DIR="/tmp"
+        DEFAULT_RAM_DIR="/tmp/internet-health-check"
     fi
 fi
+mkdir -p "$DEFAULT_RAM_DIR" 2>/dev/null && chmod 755 "$DEFAULT_RAM_DIR" 2>/dev/null || true
 export RAM_STATE_FILE="${RAM_STATE_FILE:-${DEFAULT_RAM_DIR}/internet_health_history.txt}"
 
 export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -366,7 +367,21 @@ main() {
             fi
         else
             check_connectivity "$iface" "$local_ip"
-            check_dns_chain "$iface" "$local_ip"
+            if [[ "$CONNECTIVITY_RESULT" == "DOWN" ]]; then
+                DNS_OK_RESULT="false"
+                PIHOLE_OK="null"
+                DNSCRYPT_OK="null"
+                CLOUDFLARE_OK="null"
+                UPSTREAM_SECONDARY_OK="null"
+                PIHOLE_LATENCY=-1
+                DNSCRYPT_LATENCY=-1
+                CLOUDFLARE_LATENCY=-1
+                UPSTREAM_SECONDARY_LATENCY=-1
+                DNS_DEGRADED=false
+                DNS_DEGRADED_REASON=""
+            else
+                check_dns_chain "$iface" "$local_ip"
+            fi
 
             if [[ "$DNS_DEGRADED" == "true" ]]; then
                 is_iface_degraded="true"
@@ -603,9 +618,16 @@ print(json.dumps(payload))
 
     # Push canary telemetry to central dashboard host if configured
     if [[ -n "${CANARY_PUSH_TARGET:-}" && -s "$dest_file" ]]; then
-        local ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5)
+        local ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
         [[ -n "${CANARY_SSH_KEY:-}" ]] && ssh_opts+=(-i "$CANARY_SSH_KEY")
-        ssh "${ssh_opts[@]}" "$CANARY_PUSH_TARGET" < "$dest_file" >/dev/null 2>&1 || true
+        local push_cmd=(ssh "${ssh_opts[@]}" "$CANARY_PUSH_TARGET")
+        if command -v timeout >/dev/null 2>&1; then
+            push_cmd=(timeout 15 "${push_cmd[@]}")
+        fi
+        if ! "${push_cmd[@]}" < "$dest_file" >/dev/null 2>&1; then
+            echo "$TAG Warning: Canary push to $CANARY_PUSH_TARGET failed or timed out" >&2
+            [[ "$ENABLE_SYSLOG" == "true" ]] && syslog_alert "Canary push to $CANARY_PUSH_TARGET failed or timed out" "user.warning"
+        fi
     fi
 }
 

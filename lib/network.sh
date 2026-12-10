@@ -313,6 +313,32 @@ check_connectivity() {
         CONNECTIVITY_DEGRADED=false
         CONNECTIVITY_DEGRADED_REASON="Total outage"
         net_log "[$interface] Test: Fail during Ping - $PING_TARGET did not respond"
+
+        local gw_ip=""
+        if [[ "$(uname)" == "Darwin" ]]; then
+            gw_ip=$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2; exit}')
+        else
+            gw_ip=$(ip route show default dev "$interface" 2>/dev/null | awk '{print $3; exit}')
+        fi
+
+        if [[ -n "$gw_ip" ]]; then
+            local gw_ok=false
+            if [[ "$(uname)" == "Darwin" ]]; then
+                ping -c 1 -t 1 "$gw_ip" >/dev/null 2>&1 && gw_ok=true
+            else
+                ping -c 1 -W 1 -I "$interface" "$gw_ip" >/dev/null 2>&1 && gw_ok=true
+            fi
+            if [[ "$gw_ok" == "true" ]]; then
+                CONNECTIVITY_DEGRADED_REASON="ISP / WAN outage (gateway OK)"
+                net_log "[$interface] Info: Default gateway $gw_ip reachable (ISP / WAN upstream outage)"
+            else
+                local tx_err="n/a" cc="n/a"
+                [[ -r "/sys/class/net/$interface/statistics/tx_errors" ]] && tx_err=$(cat "/sys/class/net/$interface/statistics/tx_errors" 2>/dev/null || echo "n/a")
+                [[ -r "/sys/class/net/$interface/carrier_changes" ]] && cc=$(cat "/sys/class/net/$interface/carrier_changes" 2>/dev/null || echo "n/a")
+                CONNECTIVITY_DEGRADED_REASON="Local L2 / gateway ($gw_ip) unreachable"
+                net_log "[$interface] Issue: Default gateway $gw_ip unreachable (local L2/switch or NIC stall; tx_errors=${tx_err}, carrier_changes=${cc})"
+            fi
+        fi
     fi
 }
 
@@ -526,7 +552,7 @@ check_dns_chain() {
         DNS_OK_RESULT="false"
         log_dns_results "$interface" "$PIHOLE_OK" "$DNSCRYPT_OK" "$CLOUDFLARE_OK" "$upstream_ip"
         local failure_point
-        failure_point=$(determine_failure_point "$PIHOLE_OK" "$DNSCRYPT_OK" "$CLOUDFLARE_OK")
+        failure_point=$(determine_failure_point "$PIHOLE_OK" "$DNSCRYPT_OK" "$upstream_healthy")
         log_dns_diagnostics "$interface" "$failure_point"
         net_log "[$interface] Issue: DNS issue detected. Connectivity still OK"
     fi

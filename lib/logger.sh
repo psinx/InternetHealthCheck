@@ -4,13 +4,14 @@
 
 if [[ -z "${DEFAULT_RAM_DIR:-}" ]]; then
     if [[ -d "/tmp" && "$(df -PT /tmp 2>/dev/null | awk 'NR==2{print $2}')" == "tmpfs" ]]; then
-        DEFAULT_RAM_DIR="/tmp"
+        DEFAULT_RAM_DIR="/tmp/internet-health-check"
     elif [[ -d "/dev/shm" ]]; then
         DEFAULT_RAM_DIR="/dev/shm"
     else
-        DEFAULT_RAM_DIR="/tmp"
+        DEFAULT_RAM_DIR="/tmp/internet-health-check"
     fi
 fi
+mkdir -p "$DEFAULT_RAM_DIR" 2>/dev/null && chmod 755 "$DEFAULT_RAM_DIR" 2>/dev/null || true
 RAM_STATE_FILE="${RAM_STATE_FILE:-${DEFAULT_RAM_DIR}/internet_health_history.txt}"
 readonly RAM_STATE_FILE
 readonly MAX_RAM_LINES=17280 # 30 days of 5-minute runs across 2 interfaces (30 * 24 * 12 * 2)
@@ -176,14 +177,17 @@ rotate_log() {
     size=$((size + 0)) 2>/dev/null || size=0
 
     if (( size > MAX_LOG_SIZE )); then
-        for ((i=MAX_ROTATIONS; i>=1; i--)); do
+        for ((i=MAX_ROTATIONS-1; i>=1; i--)); do
             local old="$LOG_FILE.$i.gz"
             local new="$LOG_FILE.$((i+1)).gz"
             [[ -f "$old" ]] && mv -f "$old" "$new" 2>/dev/null
         done
 
-        gzip -f -c "$LOG_FILE" > "$LOG_FILE.1.gz" 2>/dev/null
-        : > "$LOG_FILE"
-        log "LOG ROTATED"
+        if gzip -f -c "$LOG_FILE" > "$LOG_FILE.1.gz" 2>/dev/null; then
+            : > "$LOG_FILE"
+            log "LOG ROTATED"
+        else
+            rm -f "$LOG_FILE.1.gz" 2>/dev/null || true
+        fi
     fi
 }

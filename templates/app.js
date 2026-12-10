@@ -639,6 +639,8 @@
         return { severity, items };
     }
 
+    let lastRemediationKey = null;
+
     function renderRemediationGuide(data, canaryData) {
         const callout = document.getElementById('remediation-callout');
         const listEl = document.getElementById('remediation-list');
@@ -647,6 +649,10 @@
 
         const { configuredEntries, activeIface } = selectConfiguredAndActive(data);
         const result = buildRemediationItems(data, activeIface, configuredEntries, canaryData);
+
+        const nextKey = result.items.length ? (result.severity + '|' + result.items.join('||')) : '';
+        if (nextKey === lastRemediationKey) return;
+        lastRemediationKey = nextKey;
 
         if (!result.items.length) {
             callout.style.display = 'none';

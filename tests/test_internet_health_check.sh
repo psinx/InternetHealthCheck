@@ -634,10 +634,11 @@ test_20_flock_concurrency() {
     echo "TEST 20: POSIX flock concurrency protection"
     setup_test_env
 
-    local lock_path="/tmp/internet_health_check.lock"
+    local lock_path="/tmp/internet-health-check/internet_health_check.lock"
     if [[ "$(df -PT /tmp 2>/dev/null | awk 'NR==2{print $2}')" != "tmpfs" && -d "/dev/shm" ]]; then
         lock_path="/dev/shm/internet_health_check.lock"
     fi
+    mkdir -p "$(dirname "$lock_path")" 2>/dev/null || true
 
     local script_abs
     script_abs=$(realpath "$SCRIPT_PATH" 2>/dev/null || echo "$SCRIPT_PATH")
@@ -1198,6 +1199,40 @@ TESTEOF
     cleanup_test_env
 }
 
+test_33_client_failover_attribution_and_rotate_guard() {
+    echo "TEST 33: Client-mode DNS failover attribution & rotate_log gzip guard"
+    setup_test_env
+
+    local log_f="$TEST_LOG_FILE"
+    cat > /tmp/test_trio_fixes.sh << TESTEOF
+#!/bin/bash
+set -e
+source "$SCRIPT_PATH"
+
+SKIP_DNSCRYPT=true
+res=\$(determine_failure_point "false" "true" "true")
+[[ "\$res" == "Pi-hole" ]] || { echo "Expected Pi-hole, got '\$res'"; exit 1; }
+
+LOG_FILE="$log_f"
+LOG_TO_FILE=true
+dd if=/dev/zero bs=1024 count=2100 2>/dev/null | tr '\0' 'A' > "\$LOG_FILE"
+gzip() { return 1; }
+export -f gzip
+rotate_log
+[[ -s "\$LOG_FILE" ]] || { echo "LOG_FILE was truncated despite gzip failure"; exit 1; }
+[[ ! -f "\$LOG_FILE.1.gz" ]] || { echo "Failed gzip left stale .1.gz behind"; exit 1; }
+TESTEOF
+    chmod +x /tmp/test_trio_fixes.sh
+    if SCRIPT_PATH="$SCRIPT_PATH" bash /tmp/test_trio_fixes.sh; then
+        assert_pass "Client failover attribution and rotate_log gzip guard work correctly"
+    else
+        assert_fail "Client failover attribution or rotate_log gzip guard failed"
+    fi
+
+    rm -f /tmp/test_trio_fixes.sh
+    cleanup_test_env
+}
+
 #=============================================================================
 # Main
 #=============================================================================
@@ -1344,6 +1379,8 @@ main() {
     test_31_global_bleed_and_cache_bust
     echo ""
     test_32_hourly_disk_heartbeat
+    echo ""
+    test_33_client_failover_attribution_and_rotate_guard
     
     echo ""
     echo "=========================================="
