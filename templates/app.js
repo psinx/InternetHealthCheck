@@ -66,9 +66,11 @@
 
     let lastDataTimestamp = null;
     let lastCanaryTimestamp = null;
+    let lastWifiCanaryTimestamp = null;
     let currentMetadata = {};
     let lastDashboardData = null;
     let lastCanaryData = null;
+    let lastWifiCanaryData = null;
 
     function updateFreshnessTicker() {
         const el = document.getElementById('header-last-updated');
@@ -94,6 +96,17 @@
             } else {
                 canaryEl.className = 'text-muted';
                 canaryEl.textContent = 'Updated: ' + cAge.text;
+            }
+        }
+        const wifiEl = document.getElementById('wifi-canary-updated');
+        if (wifiEl && lastWifiCanaryTimestamp) {
+            const wAge = formatRelativeAge(lastWifiCanaryTimestamp);
+            if (wAge.stale) {
+                wifiEl.className = 'label label-warning';
+                wifiEl.textContent = 'Updated: ' + wAge.text + ' (Stale)';
+            } else {
+                wifiEl.className = 'text-muted';
+                wifiEl.textContent = 'Updated: ' + wAge.text;
             }
         }
     }
@@ -376,12 +389,52 @@
         }
     }
 
-    async function refreshCanary() {
+    function canarySeverityRank(statusStr) {
+        if (!statusStr) return 0;
+        if (statusStr === 'Healthy') return 1;
+        if (statusStr === 'Degraded') return 2;
+        return 3;
+    }
+
+    function updateCanaryBoxChrome() {
         const box = document.getElementById('box-lan-canary');
         const titleEl = document.getElementById('canary-box-title');
         const statusLabel = document.getElementById('canary-status-label');
+        const wiredSec = document.getElementById('canary-wired-section');
+        const wiredSubhdr = document.getElementById('canary-wired-subhdr');
+        const wifiSec = document.getElementById('canary-wifi-section');
         if (!box) return;
 
+        const hasWired = Boolean(lastCanaryData && lastCanaryData.interfaces);
+        const hasWifi = Boolean(lastWifiCanaryData && (lastWifiCanaryData.probes || lastWifiCanaryData.reachable === false));
+
+        if (!hasWired && !hasWifi) {
+            box.style.display = 'none';
+            return;
+        }
+
+        if (wiredSec) wiredSec.style.display = hasWired ? 'block' : 'none';
+        if (wifiSec) wifiSec.style.display = hasWifi ? 'block' : 'none';
+        if (wiredSubhdr) wiredSubhdr.style.display = (hasWired && hasWifi) ? 'flex' : 'none';
+
+        if (titleEl) {
+            titleEl.textContent = (hasWired && hasWifi) ? 'Canary Probes' : (hasWifi ? 'Wi-Fi Canary' : 'LAN Canary');
+        }
+
+        const wiredStatus = hasWired ? (lastCanaryData.status || 'Unknown') : null;
+        const wifiStatus = hasWifi ? (lastWifiCanaryData.status || 'Unknown') : null;
+        const worstStatus = canarySeverityRank(wifiStatus) > canarySeverityRank(wiredStatus) ? wifiStatus : wiredStatus;
+        const statusType = worstStatus === 'Healthy' ? 'success' : (worstStatus === 'Degraded' ? 'warning' : 'danger');
+
+        box.className = 'box box-' + statusType;
+        if (statusLabel) {
+            statusLabel.className = 'label label-' + statusType;
+            statusLabel.textContent = 'STATUS: ' + worstStatus;
+        }
+        box.style.display = 'block';
+    }
+
+    async function refreshCanary() {
         let canary = null;
         for (const path of ['/canary_status.json', 'canary_status.json']) {
             try {
@@ -396,7 +449,7 @@
         if (!canary || !canary.interfaces) {
             lastCanaryData = null;
             lastCanaryTimestamp = null;
-            box.style.display = 'none';
+            updateCanaryBoxChrome();
             if (lastDashboardData) renderRemediationGuide(lastDashboardData, null);
             return;
         }
@@ -411,17 +464,6 @@
         updateFreshnessTicker();
 
         const cMeta = canary.metadata || {};
-        const cStatus = canary.status || 'Unknown';
-        const statusType = cStatus === 'Healthy' ? 'success' : (cStatus === 'Degraded' ? 'warning' : 'danger');
-        if (titleEl) {
-            titleEl.textContent = 'LAN Canary';
-        }
-        box.className = 'box box-' + statusType;
-        if (statusLabel) {
-            statusLabel.className = 'label label-' + statusType;
-            statusLabel.textContent = 'STATUS: ' + cStatus;
-        }
-
         const cIfaces = Object.entries(canary.interfaces).filter(([, d]) => d && d.state !== 'unused' && d.admin_up !== false);
         const activePair = cIfaces.find(([, d]) => d.connectivity === 'OK') || cIfaces[0] || [null, null];
         const [activeName, cActive] = activePair;
@@ -488,8 +530,135 @@
             }
         }
 
-        box.style.display = 'block';
+        updateCanaryBoxChrome();
         if (lastDashboardData) renderRemediationGuide(lastDashboardData, canary);
+    }
+
+    async function refreshWifiCanary() {
+        let wifi = null;
+        for (const path of ['/wifi_canary_status.json', 'wifi_canary_status.json']) {
+            try {
+                const res = await fetch(path + '?t=' + Date.now());
+                if (res.ok) {
+                    wifi = await res.json();
+                    break;
+                }
+            } catch (e) {}
+        }
+
+        if (!wifi || (!wifi.probes && wifi.reachable !== false)) {
+            lastWifiCanaryData = null;
+            lastWifiCanaryTimestamp = null;
+            updateCanaryBoxChrome();
+            if (lastDashboardData) renderRemediationGuide(lastDashboardData, lastCanaryData);
+            return;
+        }
+        lastWifiCanaryData = wifi;
+
+        if (wifi.polled_at) {
+            const parsed = new Date(wifi.polled_at);
+            lastWifiCanaryTimestamp = !isNaN(parsed.getTime()) ? parsed.getTime() : null;
+        } else {
+            lastWifiCanaryTimestamp = null;
+        }
+        updateFreshnessTicker();
+
+        const wStatus = wifi.status || 'Unknown';
+        const wType = wStatus === 'Healthy' ? 'success' : (wStatus === 'Degraded' ? 'warning' : 'danger');
+        const labelEl = document.getElementById('wifi-canary-label');
+        const badgeEl = document.getElementById('wifi-canary-badge');
+        const recEl = document.getElementById('wifi-canary-reconnects');
+        const wWifi = wifi.wifi || {};
+        const wProbes = wifi.probes || {};
+
+        if (labelEl) {
+            const ssid = wWifi.ssid ? (' (' + wWifi.ssid + ')') : '';
+            labelEl.textContent = 'Wi-Fi Canary' + ssid;
+        }
+        if (badgeEl) {
+            badgeEl.className = 'label label-' + wType;
+            badgeEl.textContent = wStatus;
+        }
+        if (recEl) {
+            const rc = Number(wWifi.reconnect_count || 0);
+            if (rc > 0) {
+                recEl.textContent = rc + ' reconnect' + (rc === 1 ? '' : 's');
+                recEl.style.display = 'inline-block';
+            } else {
+                recEl.style.display = 'none';
+            }
+        }
+
+        // Card 1: Wi-Fi Link (RSSI color-banded)
+        const linkEl = document.getElementById('wifi-node-link');
+        const linkDescEl = document.getElementById('wifi-node-link-desc');
+        if (linkEl && linkDescEl) {
+            if (wifi.reachable === false || !wWifi.connected) {
+                const target = wifi.reachable === false ? (wifi.host || 'esp32-wifi') : (wWifi.ssid || 'Wi-Fi');
+                linkEl.className = 'chain-node node-fail';
+                linkDescEl.innerHTML = '<span class="node-target">' + escapeHTML(target) + '</span>' +
+                    '<span class="node-result text-red"><i class="fa fa-times-circle"></i> ' + (wifi.reachable === false ? 'Unreachable' : 'Offline') + '</span>';
+            } else {
+                const rssi = Number(wWifi.rssi_dbm || 0);
+                const tgt = (wWifi.ssid || 'Wi-Fi') + (wWifi.ip ? (' \u00b7 ' + wWifi.ip) : '');
+                const tgtSpan = '<span class="node-target" title="' + escapeHTML(tgt) + '">' + escapeHTML(tgt) + '</span>';
+                if (rssi <= -76) {
+                    linkEl.className = 'chain-node node-fail';
+                    linkDescEl.innerHTML = tgtSpan + '<span class="node-result text-red"><i class="fa fa-exclamation-triangle"></i> ' + rssi + ' dBm</span>';
+                } else if (rssi <= -66) {
+                    linkEl.className = 'chain-node node-warning';
+                    linkDescEl.innerHTML = tgtSpan + '<span class="node-result text-yellow"><i class="fa fa-exclamation-triangle"></i> ' + rssi + ' dBm</span>';
+                } else {
+                    linkEl.className = 'chain-node node-ok';
+                    linkDescEl.innerHTML = tgtSpan + '<span class="node-result text-green"><i class="fa fa-check-circle"></i> ' + rssi + ' dBm</span>';
+                }
+            }
+        }
+
+        // Card 2: DNS via Pi-hole
+        updateNodeState(
+            'wifi-node-pihole',
+            'wifi-node-pihole-desc',
+            wifi.reachable === false ? null : wProbes.pihole_dns_ok,
+            wProbes.pihole_target || '192.168.1.2:53',
+            wProbes.pihole_dns_ms,
+            150,
+            wifi.reachable === false ? 'Unreachable' : 'Untested'
+        );
+
+        // Card 3: Upstream DNS
+        updateNodeState(
+            'wifi-node-upstream',
+            'wifi-node-upstream-desc',
+            wifi.reachable === false ? null : wProbes.upstream_dns_ok,
+            wProbes.upstream_target || '1.1.1.1',
+            wProbes.upstream_dns_ms,
+            200,
+            wifi.reachable === false ? 'Unreachable' : 'Untested'
+        );
+
+        // Card 4: WAN / Gateway
+        const wanEl = document.getElementById('wifi-node-wan');
+        const wanDescEl = document.getElementById('wifi-node-wan-desc');
+        if (wanEl && wanDescEl) {
+            if (wifi.reachable === false) {
+                wanEl.className = 'chain-node';
+                wanDescEl.innerHTML = '<span class="node-target">1.1.1.1:443</span><span class="node-result text-muted"><i class="fa fa-minus-circle"></i> Unreachable</span>';
+            } else if (!wProbes.gateway_ok) {
+                wanEl.className = 'chain-node node-fail';
+                wanDescEl.innerHTML = '<span class="node-target">GW ' + escapeHTML(wProbes.gateway_ip || '192.168.1.1') + '</span><span class="node-result text-red"><i class="fa fa-times-circle"></i> FAIL</span>';
+            } else if (!wProbes.internet_ok) {
+                wanEl.className = 'chain-node node-fail';
+                wanDescEl.innerHTML = '<span class="node-target">GW ' + Number(wProbes.gateway_ms || 0) + 'ms</span><span class="node-result text-red"><i class="fa fa-times-circle"></i> WAN FAIL</span>';
+            } else {
+                const ms = Number(wProbes.internet_ms || 0);
+                wanEl.className = 'chain-node node-ok';
+                wanDescEl.innerHTML = '<span class="node-target">GW ' + Number(wProbes.gateway_ms || 0) + 'ms</span><span class="node-result text-green"><i class="fa fa-check-circle"></i> ' + (ms > 0 ? ms + 'ms &middot; ' : '') + 'OK</span>';
+            }
+        }
+
+        updateCanaryBoxChrome();
+        if (lastDashboardData) renderRemediationGuide(lastDashboardData, lastCanaryData);
     }
 
     function updateSmallBox(boxId, metricId, subId, valText, subText, color) {
@@ -634,6 +803,28 @@
             bump('warning');
             const cHost = escapeHTML((canaryData.metadata && canaryData.metadata.host) || 'LAN Canary');
             items.push('<strong>LAN Canary Disagreement:</strong> Remote client <code>' + cHost + '</code> reports <strong>' + escapeHTML(canaryData.status) + '</strong> while local checks pass — SSH in and check host CPU/I/O wait or LAN switching.');
+        }
+
+        // 6. Wi-Fi Canary fault isolation (3rd vantage point)
+        const w = lastWifiCanaryData;
+        if (w) {
+            const wWifi = w.wifi || {};
+            const wProbes = w.probes || {};
+            const wSsid = escapeHTML(wWifi.ssid || 'Wi-Fi');
+            if (w.reachable === false && data && data.status === 'Healthy') {
+                bump('danger');
+                const lastOk = w.last_seen_ok_at ? (' (last seen ' + escapeHTML(w.last_seen_ok_at) + ')') : '';
+                items.push('<strong>Wi-Fi AP / Probe Fault (' + wSsid + '):</strong> Wired Pi-hole &amp; LAN checks pass, but Wi-Fi canary <code>' + escapeHTML(w.host || 'esp32-wifi') + '</code> is unreachable' + lastOk + ' — inspect Wi-Fi AP or ESP32 power.');
+            } else if (w.reachable !== false && data && data.status === 'Healthy') {
+                if (wWifi.connected && Number(wWifi.rssi_dbm || 0) <= -76) {
+                    bump('warning');
+                    items.push('<strong>Weak Wi-Fi Signal (' + wSsid + '):</strong> RSSI is <code>' + Number(wWifi.rssi_dbm) + ' dBm</code> — reposition probe or check 2.4 GHz channel interference.');
+                }
+                if (wProbes.pihole_dns_ok === false && wProbes.internet_ok === true) {
+                    bump('warning');
+                    items.push('<strong>Wi-Fi Clients Cannot Reach Pi-hole:</strong> ESP32 reached WAN (<code>1.1.1.1</code>) over Wi-Fi, but DNS to <code>192.168.1.2:53</code> failed — check AP client isolation or firewall rules.');
+                }
+            }
         }
 
         return { severity, items };
@@ -1002,8 +1193,10 @@
         renderEmptyGrid();
         refreshDashboard();
         refreshCanary();
+        refreshWifiCanary();
         setInterval(refreshDashboard, 30000);
         setInterval(refreshCanary, 30000);
+        setInterval(refreshWifiCanary, 30000);
         setInterval(updateFreshnessTicker, 5000);
     });
 })();

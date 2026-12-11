@@ -36,6 +36,7 @@ ENABLE_SYSLOG=false
 WEBHOOK_URL="${WEBHOOK_URL:-}"
 CANARY_PUSH_TARGET="${CANARY_PUSH_TARGET:-}"
 CANARY_SSH_KEY="${CANARY_SSH_KEY:-}"
+WIFI_CANARY_URL="${WIFI_CANARY_URL:-}"
 TAG="[INTERNET-HEALTH-CHECK]"
 
 if [[ -z "${DEFAULT_RAM_DIR:-}" ]]; then
@@ -81,6 +82,8 @@ Options:
   --webhook-url URL           POST JSON state-transition alerts to WEBHOOK_URL.
   --canary-push-target T      Stream generated status.json via SSH stdin to receiver USER@HOST.
   --canary-ssh-key PATH       SSH private key for --canary-push-target.
+  --wifi-canary-url URL       Poll an HTTP JSON Wi-Fi canary (e.g. ESP32 http://192.168.1.205/status.json)
+                              and write wifi_canary_status.json alongside status.json.
   -h, --help                  Show this help message
 
 Examples:
@@ -186,6 +189,10 @@ main() {
                 ;;
             --canary-ssh-key)
                 CANARY_SSH_KEY="$2"
+                shift 2
+                ;;
+            --wifi-canary-url)
+                WIFI_CANARY_URL="$2"
                 shift 2
                 ;;
             -h|--help)
@@ -627,6 +634,88 @@ print(json.dumps(payload))
         if ! "${push_cmd[@]}" < "$dest_file" >/dev/null 2>&1; then
             echo "$TAG Warning: Canary push to $CANARY_PUSH_TARGET failed or timed out" >&2
             [[ "$ENABLE_SYSLOG" == "true" ]] && syslog_alert "Canary push to $CANARY_PUSH_TARGET failed or timed out" "user.warning"
+        fi
+    fi
+
+    # Poll optional HTTP Wi-Fi canary (e.g. ESP32) if configured
+    if [[ -n "${WIFI_CANARY_URL:-}" ]]; then
+        poll_wifi_canary "$WIFI_CANARY_URL" "$target_dir"
+    fi
+}
+
+poll_wifi_canary() {
+    local url=$1 target_dir=$2
+    local wifi_target="$target_dir/wifi_canary_status.json"
+    local dest_file
+    local tmp_dir
+
+    if [[ "$REDUCE_DISK_WEAR" == "true" && -d "$DEFAULT_RAM_DIR" ]]; then
+        dest_file="${DEFAULT_RAM_DIR}/wifi_canary_status.json"
+        tmp_dir="${DEFAULT_RAM_DIR}"
+    else
+        dest_file=$(realpath "$wifi_target" 2>/dev/null || echo "$wifi_target")
+        tmp_dir=$(dirname "$dest_file")
+    fi
+
+    local wifi_tmp="${tmp_dir}/.wifi_canary_status.json.tmp.$$.${RANDOM}"
+    local raw_json=""
+    local curl_ok=false
+    if raw_json=$(curl -fsS --connect-timeout 3 --max-time 6 --retry 0 --max-filesize 65536 "$url" 2>/dev/null); then
+        curl_ok=true
+    fi
+
+    if ! RAW_JSON="$raw_json" CURL_OK="$curl_ok" PREV_FILE="$dest_file" OUT_FILE="$wifi_tmp" python3 - <<'PY_WIFI'
+import datetime, json, os
+
+now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+prev_seen = ""
+prev_host = "esp32-wifi"
+prev_file = os.environ.get("PREV_FILE", "")
+if prev_file and os.path.exists(prev_file):
+    try:
+        prev = json.load(open(prev_file, "r", encoding="utf-8"))
+        prev_seen = prev.get("last_seen_ok_at") or (prev.get("polled_at", "") if prev.get("reachable") else "")
+        prev_host = prev.get("host") or prev_host
+    except Exception:
+        pass
+
+out = None
+if os.environ.get("CURL_OK") == "true":
+    try:
+        data = json.loads(os.environ.get("RAW_JSON", ""))
+        if isinstance(data, dict) and data.get("schema_version") == 1:
+            data["reachable"] = True
+            data["polled_at"] = now_iso
+            data["last_seen_ok_at"] = now_iso
+            out = data
+    except Exception:
+        out = None
+
+if out is None:
+    out = {
+        "schema_version": 1,
+        "host": prev_host,
+        "reachable": False,
+        "status": "Unreachable",
+        "polled_at": now_iso,
+        "last_seen_ok_at": prev_seen,
+        "poll_error": "HTTP poll failed or timed out",
+    }
+
+with open(os.environ["OUT_FILE"], "w", encoding="utf-8") as f:
+    json.dump(out, f)
+PY_WIFI
+    then
+        rm -f "$wifi_tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    chmod 644 "$wifi_tmp" 2>/dev/null || true
+    mv -f "$wifi_tmp" "$dest_file" 2>/dev/null || { rm -f "$wifi_tmp" 2>/dev/null || true; return 1; }
+
+    if [[ "$REDUCE_DISK_WEAR" == "true" && -d "$DEFAULT_RAM_DIR" ]]; then
+        if [[ ! -L "$wifi_target" || "$(readlink "$wifi_target" 2>/dev/null)" != "$dest_file" ]]; then
+            ln -sf "$dest_file" "$wifi_target" 2>/dev/null || true
         fi
     fi
 }

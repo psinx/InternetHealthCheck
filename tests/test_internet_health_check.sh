@@ -1233,6 +1233,56 @@ TESTEOF
     cleanup_test_env
 }
 
+test_34_wifi_canary_poll_and_unreachable_fallback() {
+    echo "TEST 34: --wifi-canary-url poll and Unreachable fallback"
+    setup_test_env
+
+    local mock_json="$TEST_HOME/mock_esp32.json"
+    cat > "$mock_json" << 'JSONEOF'
+{"schema_version":1,"host":"esp32-wifi","status":"Healthy","wifi":{"connected":true,"ssid":"TINDA","rssi_dbm":-58,"reconnect_count":0},"probes":{"gateway_ok":true,"gateway_ms":2,"pihole_dns_ok":true,"pihole_dns_ms":18,"upstream_dns_ok":true,"upstream_dns_ms":21,"internet_ok":true,"internet_ms":14}}
+JSONEOF
+
+    cat > /tmp/test_wifi_poll.sh << TESTEOF
+#!/bin/bash
+set -e
+source "$SCRIPT_PATH"
+REDUCE_DISK_WEAR=false
+poll_wifi_canary "file://$mock_json" "$TEST_HOME"
+TESTEOF
+    chmod +x /tmp/test_wifi_poll.sh
+    SCRIPT_PATH="$SCRIPT_PATH" bash /tmp/test_wifi_poll.sh
+
+    local ok1=false
+    python3 -c "
+import json
+d = json.load(open('$TEST_HOME/wifi_canary_status.json'))
+assert d['reachable'] is True and d['status'] == 'Healthy' and d['last_seen_ok_at']
+" && ok1=true
+
+    cat > /tmp/test_wifi_fail.sh << TESTEOF
+#!/bin/bash
+set -e
+source "$SCRIPT_PATH"
+REDUCE_DISK_WEAR=false
+poll_wifi_canary "file://$TEST_HOME/missing_esp32.json" "$TEST_HOME"
+TESTEOF
+    chmod +x /tmp/test_wifi_fail.sh
+    SCRIPT_PATH="$SCRIPT_PATH" bash /tmp/test_wifi_fail.sh
+
+    if [[ "$ok1" == "true" ]] && python3 -c "
+import json
+d = json.load(open('$TEST_HOME/wifi_canary_status.json'))
+assert d['reachable'] is False and d['status'] == 'Unreachable' and d['last_seen_ok_at']
+"; then
+        assert_pass "poll_wifi_canary handles live JSON and Unreachable fallback preserving last_seen_ok_at"
+    else
+        assert_fail "poll_wifi_canary test failed"
+    fi
+
+    rm -f /tmp/test_wifi_poll.sh /tmp/test_wifi_fail.sh
+    cleanup_test_env
+}
+
 #=============================================================================
 # Main
 #=============================================================================
@@ -1381,6 +1431,8 @@ main() {
     test_32_hourly_disk_heartbeat
     echo ""
     test_33_client_failover_attribution_and_rotate_guard
+    echo ""
+    test_34_wifi_canary_poll_and_unreachable_fallback
     
     echo ""
     echo "=========================================="

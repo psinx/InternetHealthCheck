@@ -427,22 +427,52 @@
                     </div>
                 </div>
                 <div class="box-body">
-                    <div class="chain-flow">
-                        <div id="canary-node-host" class="chain-node">
-                            <div class="node-name">Canary Host</div>
-                            <div id="canary-node-host-desc" class="node-status-desc">Pending</div>
+                    <div id="canary-wired-section" style="display: none;">
+                        <div class="canary-subhdr" id="canary-wired-subhdr" style="display: none;">
+                            <span><i class="fas fa-ethernet"></i> <strong>Wired LAN (CHARCHAR)</strong></span>
+                            <span id="canary-wired-meta" class="text-muted"></span>
                         </div>
-                        <div id="canary-node-pihole" class="chain-node">
-                            <div class="node-name">DNS via Pi-hole</div>
-                            <div id="canary-node-pihole-desc" class="node-status-desc">Pending</div>
+                        <div class="chain-flow" id="canary-wired-row">
+                            <div id="canary-node-host" class="chain-node">
+                                <div class="node-name">Canary Host</div>
+                                <div id="canary-node-host-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="canary-node-pihole" class="chain-node">
+                                <div class="node-name">DNS via Pi-hole</div>
+                                <div id="canary-node-pihole-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="canary-node-upstream" class="chain-node">
+                                <div class="node-name">Upstream DNS</div>
+                                <div id="canary-node-upstream-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="canary-node-wan" class="chain-node">
+                                <div class="node-name">WAN Ping</div>
+                                <div id="canary-node-wan-desc" class="node-status-desc">Pending</div>
+                            </div>
                         </div>
-                        <div id="canary-node-upstream" class="chain-node">
-                            <div class="node-name">Upstream DNS</div>
-                            <div id="canary-node-upstream-desc" class="node-status-desc">Pending</div>
+                    </div>
+                    <div id="canary-wifi-section" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(128,128,128,0.28);">
+                        <div class="canary-subhdr" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 0.9em;">
+                            <span><i class="fas fa-wifi"></i> <strong id="wifi-canary-label">Wi-Fi Canary</strong> <span id="wifi-canary-badge" class="label label-default" style="margin-left: 4px;">--</span> <span id="wifi-canary-reconnects" class="label label-warning" style="display: none; margin-left: 4px;"></span></span>
+                            <span id="wifi-canary-updated" class="text-muted" style="font-size: 0.88em;">Updated: pending</span>
                         </div>
-                        <div id="canary-node-wan" class="chain-node">
-                            <div class="node-name">WAN Ping</div>
-                            <div id="canary-node-wan-desc" class="node-status-desc">Pending</div>
+                        <div class="chain-flow" id="canary-wifi-row">
+                            <div id="wifi-node-link" class="chain-node">
+                                <div class="node-name">Wi-Fi Link</div>
+                                <div id="wifi-node-link-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="wifi-node-pihole" class="chain-node">
+                                <div class="node-name">DNS via Pi-hole</div>
+                                <div id="wifi-node-pihole-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="wifi-node-upstream" class="chain-node">
+                                <div class="node-name">Upstream DNS</div>
+                                <div id="wifi-node-upstream-desc" class="node-status-desc">Pending</div>
+                            </div>
+                            <div id="wifi-node-wan" class="chain-node">
+                                <div class="node-name">WAN / Gateway</div>
+                                <div id="wifi-node-wan-desc" class="node-status-desc">Pending</div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -519,6 +549,6 @@
 
 <script src="/admin/vendor/jquery/jquery.min.js"></script>
 <script src="/admin/vendor/adminLTE/adminlte.min.js"></script>
-<script src="/app.js?v=4.0.1"></script>
+<script src="/app.js?v=4.1"></script>
 </body>
 </html>
