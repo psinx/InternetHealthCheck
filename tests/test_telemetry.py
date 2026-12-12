@@ -247,3 +247,32 @@ def test_disk_hourly_heartbeat_survives_ram_wipe(tmp_path):
     for hr in (12, 13, 14):
         assert today[hr]["status"] == "OK"
     assert payload["sla_percentage"] == 100.0
+
+
+def test_incidents_aligned_to_three_calendar_days_and_cap_25(tmp_path):
+    now_dt = datetime(2026, 12, 12, 0, 5, 0)
+    ram = tmp_path / "ram_cap.csv"
+    log_file = tmp_path / "hc_cap.log"
+
+    # 2026-12-09 12:00:00 is 36h ago (<72h rolling) but days_diff == 3 -> must be excluded
+    # 2026-12-10, 2026-12-11, 2026-12-12 are days_diff 2, 1, 0 -> must be included
+    log_lines = [
+        "2026-12-09 12:00:00 [INTERNET-HEALTH-CHECK] [eth0] DOWN",
+    ]
+    for i in range(30):
+        # 30 distinct events across Dec 10 and Dec 11 (> 30s apart so none deduplicate)
+        day = "2026-12-10" if i < 15 else "2026-12-11"
+        hr = i % 15
+        log_lines.append(
+            f"{day} {hr:02d}:10:00 [INTERNET-HEALTH-CHECK] [eth0] DEGRADED - High Pi-hole latency ({200 + i}ms >= 150ms)"
+        )
+    log_file.write_text("\n".join(log_lines) + "\n")
+    ram.write_text("")
+
+    payload = telemetry.build_telemetry_payload(
+        make_live({"eth0": healthy_iface()}), str(ram), str(log_file), now_dt=now_dt
+    )
+    assert payload["incidents_total"] == 30
+    assert len(payload["incidents"]) == 25
+    assert all("2026-12-09" not in inc["timestamp"] for inc in payload["incidents"])
+    assert payload["incidents"][0]["timestamp"].startswith("2026-12-11 14:10:00")

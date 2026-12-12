@@ -410,8 +410,6 @@ def build_telemetry_payload(
     if now_dt is None:
         now_dt = datetime.now()
     today_date = now_dt.date()
-    now_ts = now_dt.timestamp()
-    max_age_seconds = 72 * 3600
 
     metadata = live_data.get("metadata", {})
     interfaces = live_data.get("interfaces", {})
@@ -650,7 +648,6 @@ def build_telemetry_payload(
     sla_pct = round(((healthy_hours + 0.5 * warning_hours) / active_hours * 100.0), 2) if active_hours > 0 else 100.0
 
     # Extract & deduplicate recent incidents (30s window per iface + category)
-    incidents: List[Dict[str, str]] = []
     seen_recent: List[Tuple[float, str, str]] = []
 
     def is_duplicate(ts: float, iface: str, category: str) -> bool:
@@ -663,7 +660,8 @@ def build_telemetry_payload(
     raw_incidents: List[Dict[str, Any]] = []
     for entry in ram_entries:
         ts = entry["ts"]
-        if (now_ts - ts) > max_age_seconds:
+        days_diff = (today_date - entry["dt"].date()).days
+        if not (0 <= days_diff < 3):
             continue
         pi_lat = entry["pi_lat"]
         dns_lat = entry["dns_lat"]
@@ -718,7 +716,8 @@ def build_telemetry_payload(
 
     for ev in disk_events:
         ts = ev["ts"]
-        if (now_ts - ts) > max_age_seconds or ev["kind"] not in ("down", "dns_fail", "degraded"):
+        days_diff = (today_date - ev["dt"].date()).days
+        if not (0 <= days_diff < 3) or ev["kind"] not in ("down", "dns_fail", "degraded"):
             continue
         iface = ev["iface"]
         if ev["kind"] == "degraded":
@@ -741,20 +740,22 @@ def build_telemetry_payload(
             "duration": "",
         })
 
-    # Reverse chronological, deduplicated, cap at 10
+    # Reverse chronological, deduplicated, cap at 25 (report total in-window count)
     raw_incidents.sort(key=lambda r: r["ts"], reverse=True)
+    deduped_incidents: List[Dict[str, str]] = []
     for item in raw_incidents:
-        if len(incidents) >= 10:
-            break
         if not is_duplicate(item["ts"], item["iface"], item["cat"]):
             seen_recent.append((item["ts"], item["iface"], item["cat"]))
-            incidents.append({
+            deduped_incidents.append({
                 "type": item["type"],
                 "badge": item["badge"],
                 "timestamp": item["timestamp"],
                 "description": item["description"],
                 "duration": item["duration"],
             })
+
+    incidents_total = len(deduped_incidents)
+    incidents = deduped_incidents[:25]
 
     return {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -764,6 +765,7 @@ def build_telemetry_payload(
         "interfaces": interfaces,
         "history": history_res,
         "incidents": incidents,
+        "incidents_total": incidents_total,
     }
 
 

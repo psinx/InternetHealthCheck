@@ -525,9 +525,12 @@
             <!-- Incidents Box -->
             <div class="box box-default">
                 <div class="box-header with-border">
-                    <h3 class="box-title"><i class="fas fa-exclamation-triangle"></i> Recent Events &amp; Outages Log</h3>
+                    <h3 class="box-title"><i class="fas fa-exclamation-triangle"></i> Recent Events &amp; Outages (Last 72 Hours)</h3>
+                    <div class="box-tools pull-right">
+                        <span class="label label-default" id="incident-count-label" style="display:none;"></span>
+                    </div>
                 </div>
-                <div class="box-body" id="incident-list">
+                <div class="box-body" id="incident-list" style="max-height: 360px; overflow-y: auto;">
                     <div class="text-center text-muted" style="padding: 10px;">
                         No incidents logged in the last 72 hours.
                     </div>
@@ -549,6 +552,6 @@
 
 <script src="/admin/vendor/jquery/jquery.min.js"></script>
 <script src="/admin/vendor/adminLTE/adminlte.min.js"></script>
-<script src="/app.js?v=4.1"></script>
+<script src="/app.js?v=4.2"></script>
 </body>
 </html>

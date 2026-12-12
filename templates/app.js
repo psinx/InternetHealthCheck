@@ -1060,7 +1060,7 @@
         }
 
         if (data.history) renderHistoricalGrid(data.history);
-        if (data.incidents) renderIncidentsList(data.incidents);
+        if (data.incidents) renderIncidentsList(data.incidents, data.incidents_total);
 
         if (data.sla_percentage !== undefined) {
             const val = Number(data.sla_percentage);
@@ -1154,12 +1154,23 @@
         });
     }
 
-    function renderIncidentsList(incidents) {
+    function renderIncidentsList(incidents, totalCount) {
         const container = document.getElementById('incident-list');
+        const countLabel = document.getElementById('incident-count-label');
         if (!container) return;
         if (!incidents || incidents.length === 0) {
             container.innerHTML = '<div class="text-center text-muted" style="padding: 10px;">No incidents logged in the last 72 hours.</div>';
+            if (countLabel) countLabel.style.display = 'none';
             return;
+        }
+        if (countLabel) {
+            const total = Number(totalCount);
+            if (!Number.isNaN(total) && total > incidents.length) {
+                countLabel.textContent = 'Showing ' + incidents.length + ' of ' + total;
+            } else {
+                countLabel.textContent = incidents.length + ' event' + (incidents.length === 1 ? '' : 's');
+            }
+            countLabel.style.display = 'inline-block';
         }
         container.innerHTML = '';
         incidents.forEach(item => {
