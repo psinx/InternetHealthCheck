@@ -10,6 +10,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <WiFiUdp.h>
+#include <Update.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
@@ -20,6 +21,13 @@
   #include "secrets.h"
 #else
   #error "Missing secrets.h — copy secrets.h.example to secrets.h and set WIFI_PASSWORD."
+#endif
+
+#ifndef OTA_USER
+  #define OTA_USER "ota"
+#endif
+#ifndef OTA_PASSWORD
+  #define OTA_PASSWORD ""
 #endif
 
 static const uint32_t PROBE_INTERVAL_MS      = 60000;
@@ -39,6 +47,13 @@ static bool everConnected = false;
 static uint32_t disconnectedSinceMs = 0;
 static uint32_t lastRetryMs = 0;
 static uint32_t lastProbeMs = 0;
+static bool otaInProgress = false;
+static bool otaAuthorized = false;
+static bool otaSucceeded = false;
+
+static bool otaEnabled() {
+  return strlen(OTA_PASSWORD) > 0 && strcmp(OTA_PASSWORD, "CHANGE_ME") != 0;
+}
 
 static const char* resetReasonStr(esp_reset_reason_t r) {
   switch (r) {
@@ -254,6 +269,71 @@ static void handleStatusJson() {
   server.send(200, "application/json", cachedJson);
 }
 
+static void handleOtaUpload() {
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    otaAuthorized = false;
+    otaSucceeded = false;
+    if (!otaEnabled() || !server.authenticate(OTA_USER, OTA_PASSWORD)) {
+      Serial.println("[OTA] Rejected unauthorized upload attempt");
+      return;
+    }
+    otaAuthorized = true;
+    otaInProgress = true;
+    esp_task_wdt_reset();
+    Serial.printf("[OTA] Receiving %s (%u bytes)...\n",
+                  upload.filename.c_str(), (unsigned)upload.totalSize);
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      Update.printError(Serial);
+      otaAuthorized = false;
+      otaInProgress = false;
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (otaAuthorized) {
+      esp_task_wdt_reset();
+      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+        Update.printError(Serial);
+      }
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (otaAuthorized) {
+      esp_task_wdt_reset();
+      otaSucceeded = Update.end(true);
+      if (!otaSucceeded) {
+        Update.printError(Serial);
+      }
+    }
+    otaInProgress = false;
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    if (otaAuthorized) {
+      Update.abort();
+      Serial.println("[OTA] Upload aborted");
+    }
+    otaInProgress = false;
+  }
+}
+
+static void handleOtaComplete() {
+  otaInProgress = false;
+  if (!otaEnabled()) {
+    server.send(403, "text/plain", "OTA disabled (set OTA_PASSWORD in secrets.h)\n");
+    return;
+  }
+  if (!otaAuthorized) {
+    server.requestAuthentication();
+    return;
+  }
+  if (otaSucceeded && !Update.hasError()) {
+    server.sendHeader("Connection", "close");
+    server.send(200, "text/plain", "OTA OK - rebooting\n");
+    Serial.println("[OTA] Flash succeeded, rebooting...");
+    delay(300);
+    ESP.restart();
+  } else {
+    server.send(500, "text/plain", String("OTA failed: ") + Update.errorString() + "\n");
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -296,11 +376,13 @@ void setup() {
   lastProbeMs = millis();
 
   server.on("/status.json", HTTP_GET, handleStatusJson);
+  server.on("/update", HTTP_POST, handleOtaComplete, handleOtaUpload);
   server.onNotFound([]() {
     server.send(404, "text/plain", "Not Found");
   });
   server.begin();
-  Serial.println("[HTTP] Listening on :80 (/status.json)");
+  Serial.printf("[HTTP] Listening on :80 (/status.json, OTA %s)\n",
+                otaEnabled() ? "enabled on /update" : "disabled");
 }
 
 void loop() {
@@ -327,7 +409,7 @@ void loop() {
     disconnectedSinceMs = 0;
   }
 
-  if ((now - lastProbeMs) >= PROBE_INTERVAL_MS) {
+  if (!otaInProgress && (now - lastProbeMs) >= PROBE_INTERVAL_MS) {
     lastProbeMs = now;
     runProbeCycle();
   }

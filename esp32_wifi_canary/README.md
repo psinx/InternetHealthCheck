@@ -6,7 +6,7 @@ Standalone read-only Wi-Fi probe for **ELEGOO ESP-32 USB-C (CP2102)** that tests
 
 ```bash
 cp esp32_wifi_canary/secrets.h.example esp32_wifi_canary/secrets.h
-# Edit esp32_wifi_canary/secrets.h and set WIFI_PASSWORD (never committed)
+# Edit esp32_wifi_canary/secrets.h and set WIFI_PASSWORD and OTA_PASSWORD (never committed)
 ```
 
 ## 2. Flash from macOS (`arduino-cli` or Arduino IDE)
@@ -43,3 +43,19 @@ arduino-cli monitor -p /dev/cu.usbserial-0001 -c baudrate=115200
 1. On your ER-X (`192.168.1.1`), reserve a static DHCP lease (e.g. `192.168.1.205`) for the ESP32's MAC address.
 2. Plug the ESP32 into your dedicated Apple 5W USB-A cube (USB-A to USB-C cable).
 3. Verify `curl http://192.168.1.205/status.json` returns valid JSON, then add `--wifi-canary-url http://192.168.1.205/status.json` to `blackhole`'s `*/5` and `@reboot` cron lines.
+
+## 4. Remote OTA Updates (Wi-Fi)
+
+After **one USB flash** with `OTA_PASSWORD` set in `esp32_wifi_canary/secrets.h`, future firmware updates can be pushed wirelessly over HTTP (`POST /update`) without unplugging the board:
+
+```bash
+# 1. Compile binary on your Mac
+arduino-cli compile --fqbn esp32:esp32:esp32 --output-dir /tmp/esp32_build esp32_wifi_canary
+
+# 2. Flash wirelessly over Wi-Fi (replace IP and OTA_PASSWORD)
+curl -fsS -u "ota:<OTA_PASSWORD>" \
+  -F "firmware=@/tmp/esp32_build/esp32_wifi_canary.ino.bin" \
+  http://192.168.1.9/update
+```
+
+Leaving `OTA_PASSWORD` empty or `"CHANGE_ME"` keeps `/update` disabled (`403`). If an OTA flash fails or crashes on boot, the ESP32 dual-partition bootloader rolls back to the previous working image.
