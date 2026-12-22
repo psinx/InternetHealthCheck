@@ -50,9 +50,25 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# 1. Check arduino-cli
-if ! command -v arduino-cli >/dev/null 2>&1; then
-    echo "Error: arduino-cli not found." >&2
+# 1. Resolve arduino-cli (PATH or macOS Arduino IDE 2 / Homebrew locations)
+ARDUINO_CLI=""
+if command -v arduino-cli >/dev/null 2>&1; then
+    ARDUINO_CLI="$(command -v arduino-cli)"
+else
+    for candidate in \
+        "/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" \
+        "$HOME/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" \
+        "/opt/homebrew/bin/arduino-cli" \
+        "/usr/local/bin/arduino-cli"; do
+        if [[ -x "$candidate" ]]; then
+            ARDUINO_CLI="$candidate"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$ARDUINO_CLI" ]]; then
+    echo "Error: arduino-cli not found on PATH or inside Arduino IDE.app." >&2
     if [[ "$(uname -s)" == "Darwin" ]]; then
         echo "Install with: brew install arduino-cli" >&2
     else
@@ -81,12 +97,12 @@ if ! grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"[^"]+"' 
 fi
 
 # 3. Ensure esp32:esp32 core is installed
-if ! arduino-cli core list | grep -qE '^esp32:esp32[[:space:]]'; then
+if ! "$ARDUINO_CLI" core list | grep -qE '^esp32:esp32[[:space:]]'; then
     echo "[SETUP] Installing esp32:esp32 core..."
-    arduino-cli config init >/dev/null 2>&1 || true
-    arduino-cli config add board_manager.additional_urls "$ESPRESSIF_URL" >/dev/null 2>&1 || true
-    arduino-cli core update-index
-    arduino-cli core install esp32:esp32
+    "$ARDUINO_CLI" config init >/dev/null 2>&1 || true
+    "$ARDUINO_CLI" config add board_manager.additional_urls "$ESPRESSIF_URL" >/dev/null 2>&1 || true
+    "$ARDUINO_CLI" core update-index
+    "$ARDUINO_CLI" core install esp32:esp32
 fi
 
 # 4. Auto-detect USB serial port if not provided
@@ -111,11 +127,11 @@ if [[ -z "$PORT" ]]; then
 fi
 
 echo "[FLASH] Port: $PORT | FQBN: $FQBN"
-arduino-cli compile --fqbn "$FQBN" "$SCRIPT_DIR"
-arduino-cli upload -p "$PORT" --fqbn "$FQBN" "$SCRIPT_DIR"
+"$ARDUINO_CLI" compile --fqbn "$FQBN" "$SCRIPT_DIR"
+"$ARDUINO_CLI" upload -p "$PORT" --fqbn "$FQBN" "$SCRIPT_DIR"
 echo "[DONE] Upload complete."
 
 if [[ "$MONITOR" == "true" ]]; then
     echo "[MONITOR] Opening 115200 baud serial monitor (Ctrl-C to exit)..."
-    exec arduino-cli monitor -p "$PORT" -c baudrate=115200
+    exec "$ARDUINO_CLI" monitor -p "$PORT" -c baudrate=115200
 fi

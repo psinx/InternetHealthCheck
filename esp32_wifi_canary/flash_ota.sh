@@ -43,12 +43,34 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-for cmd in arduino-cli curl; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        echo "Error: $cmd is required but not installed." >&2
-        exit 1
+ARDUINO_CLI=""
+if command -v arduino-cli >/dev/null 2>&1; then
+    ARDUINO_CLI="$(command -v arduino-cli)"
+else
+    for candidate in \
+        "/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" \
+        "$HOME/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" \
+        "/opt/homebrew/bin/arduino-cli" \
+        "/usr/local/bin/arduino-cli"; do
+        if [[ -x "$candidate" ]]; then
+            ARDUINO_CLI="$candidate"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$ARDUINO_CLI" ]]; then
+    echo "Error: arduino-cli not found on PATH or inside Arduino IDE.app." >&2
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        echo "Install with: brew install arduino-cli" >&2
     fi
-done
+    exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "Error: curl is required but not installed." >&2
+    exit 1
+fi
 
 SECRETS_FILE="$SCRIPT_DIR/secrets.h"
 if [[ ! -f "$SECRETS_FILE" ]]; then
@@ -77,7 +99,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[BUILD] Compiling $SCRIPT_DIR ($FQBN)..."
-arduino-cli compile --fqbn "$FQBN" --output-dir "$BUILD_DIR" "$SCRIPT_DIR"
+"$ARDUINO_CLI" compile --fqbn "$FQBN" --output-dir "$BUILD_DIR" "$SCRIPT_DIR"
 
 BIN_FILE="$BUILD_DIR/esp32_wifi_canary.ino.bin"
 if [[ ! -f "$BIN_FILE" ]]; then
