@@ -3,8 +3,9 @@
  * Hardware: ELEGOO ESP-32 USB-C (ESP-WROOM-32 / CP2102)
  *
  * Exposes read-only GET /status.json on port 80 for blackhole (192.168.1.2)
- * to poll every 5 minutes via --wifi-canary-url http://<esp32-ip>/status.json.
- * Zero third-party libraries required (uses built-in WiFi, WebServer, WiFiUdp).
+ * to poll every 5 minutes via --wifi-canary-url http://<esp32-ip>/status.json,
+ * plus password-protected HTTP OTA on POST /update when OTA_PASSWORD is set.
+ * Zero third-party libraries required (uses built-in WiFi, WebServer, WiFiUdp, Update).
  */
 
 #include <WiFi.h>
@@ -15,6 +16,8 @@
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <esp_idf_version.h>
+#include <lwip/sockets.h>
+#include <fcntl.h>
 #include <errno.h>
 
 #if __has_include("secrets.h")
@@ -29,6 +32,9 @@
 #ifndef OTA_PASSWORD
   #define OTA_PASSWORD ""
 #endif
+#ifndef OTA_ALLOWED_IP
+  #define OTA_ALLOWED_IP ""
+#endif
 
 static const uint32_t PROBE_INTERVAL_MS      = 60000;
 static const uint32_t WIFI_RETRY_BACKOFF_MS  = 60000;
@@ -36,23 +42,79 @@ static const uint32_t WIFI_RESTART_AFTER_MS  = 300000;
 static const uint32_t WDT_TIMEOUT_S          = 30;
 static const uint16_t DNS_TIMEOUT_MS         = 2000;
 static const uint16_t TCP_TIMEOUT_MS         = 1500;
+static const uint8_t  OTA_MAX_FAILURES       = 5;
+static const uint32_t OTA_LOCKOUT_MS         = 300000;
 
 WebServer server(80);
 WiFiUDP udp;
 
 static char cachedJson[1024] = "{\"schema_version\":1,\"host\":\"" CANARY_HOST "\",\"status\":\"Initializing\"}";
 static uint32_t sampleSeq = 0;
-static uint32_t reconnectCount = 0;
-static bool everConnected = false;
-static uint32_t disconnectedSinceMs = 0;
+static volatile uint32_t reconnectCount = 0;
+static volatile bool everConnected = false;
+static volatile bool wifiDisconnected = false;
+static volatile uint32_t disconnectedSinceMs = 0;
+static volatile bool gotIpPending = false;
 static uint32_t lastRetryMs = 0;
 static uint32_t lastProbeMs = 0;
+
 static bool otaInProgress = false;
+static bool otaUploadStarted = false;
 static bool otaAuthorized = false;
+static bool otaWriteFailed = false;
+static bool otaFirstChunk = true;
 static bool otaSucceeded = false;
+static char otaFailReason[96] = "";
+static uint8_t otaAuthFailures = 0;
+static bool otaLockoutActive = false;
+static uint32_t otaLockoutUntilMs = 0;
 
 static bool otaEnabled() {
   return strlen(OTA_PASSWORD) > 0 && strcmp(OTA_PASSWORD, "CHANGE_ME") != 0;
+}
+
+static bool otaClientAllowed() {
+  if (strlen(OTA_ALLOWED_IP) == 0) {
+    return true;
+  }
+  IPAddress allowed;
+  if (!allowed.fromString(OTA_ALLOWED_IP)) {
+    return false;
+  }
+  return server.client().remoteIP() == allowed;
+}
+
+static bool otaLockedOut() {
+  if (!otaLockoutActive) {
+    return false;
+  }
+  if ((int32_t)(millis() - otaLockoutUntilMs) >= 0) {
+    otaLockoutActive = false;
+    otaAuthFailures = 0;
+    return false;
+  }
+  return true;
+}
+
+static void recordOtaAuthFailure() {
+  if (otaAuthFailures < 255) {
+    otaAuthFailures++;
+  }
+  if (otaAuthFailures >= OTA_MAX_FAILURES) {
+    otaLockoutActive = true;
+    otaLockoutUntilMs = millis() + OTA_LOCKOUT_MS;
+    Serial.println("[OTA] Too many failed auth attempts; locking /update for 5m");
+  }
+}
+
+static void resetOtaState() {
+  otaInProgress = false;
+  otaUploadStarted = false;
+  otaAuthorized = false;
+  otaWriteFailed = false;
+  otaFirstChunk = true;
+  otaSucceeded = false;
+  otaFailReason[0] = '\0';
 }
 
 static const char* resetReasonStr(esp_reset_reason_t r) {
@@ -69,19 +131,21 @@ static const char* resetReasonStr(esp_reset_reason_t r) {
   }
 }
 
+// Keep event callback minimal and allocation-free (runs in arduino_events task).
 static void onWiFiEvent(WiFiEvent_t event) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       if (everConnected) {
-        reconnectCount++;
+        reconnectCount = reconnectCount + 1;
       }
       everConnected = true;
+      wifiDisconnected = false;
       disconnectedSinceMs = 0;
-      Serial.printf("[WIFI] Connected IP=%s RSSI=%d dBm\n",
-                    WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      gotIpPending = true;
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
-      if (disconnectedSinceMs == 0) {
+      if (!wifiDisconnected) {
+        wifiDisconnected = true;
         disconnectedSinceMs = millis();
       }
       break;
@@ -90,19 +154,64 @@ static void onWiFiEvent(WiFiEvent_t event) {
   }
 }
 
-// TCP connect probe: returns latency in ms if connected OR active RST (host alive), -1 on timeout.
+// Non-blocking LWIP TCP connect probe: returns latency in ms on SYN-ACK or active RST, -1 on timeout.
 static int probeTcpPort(const char* host, uint16_t port, uint16_t timeoutMs) {
-  WiFiClient client;
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+    return -1;
+  }
+
+  int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (fd < 0) {
+    return -1;
+  }
+
+  int flags = lwip_fcntl(fd, F_GETFL, 0);
+  if (flags < 0 || lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    lwip_close(fd);
+    return -1;
+  }
+
   uint32_t startUs = (uint32_t)esp_timer_get_time();
-  if (client.connect(host, port, timeoutMs)) {
+  int rc = lwip_connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+  if (rc == 0) {
     int ms = (int)(((uint32_t)esp_timer_get_time() - startUs) / 1000U);
-    client.stop();
+    lwip_close(fd);
     return ms < 1 ? 1 : ms;
   }
-  int elapsedMs = (int)(((uint32_t)esp_timer_get_time() - startUs) / 1000U);
-  // Fast ECONNREFUSED/RST (< timeout/2) proves the host/gateway is reachable on L3.
-  if (errno == ECONNREFUSED && elapsedMs < (int)(timeoutMs / 2)) {
-    return elapsedMs < 1 ? 1 : elapsedMs;
+  if (errno != EINPROGRESS) {
+    lwip_close(fd);
+    return -1;
+  }
+
+  fd_set wfds;
+  FD_ZERO(&wfds);
+  FD_SET(fd, &wfds);
+  struct timeval tv;
+  tv.tv_sec = timeoutMs / 1000U;
+  tv.tv_usec = (timeoutMs % 1000U) * 1000U;
+
+  int sel = lwip_select(fd + 1, NULL, &wfds, NULL, &tv);
+  if (sel <= 0) {
+    lwip_close(fd);
+    return -1;
+  }
+
+  int sockerr = 0;
+  socklen_t slen = sizeof(sockerr);
+  if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &sockerr, &slen) < 0) {
+    lwip_close(fd);
+    return -1;
+  }
+  lwip_close(fd);
+
+  // Active RST (ECONNREFUSED) proves the host/gateway is alive at L3.
+  if (sockerr == 0 || sockerr == ECONNREFUSED) {
+    int ms = (int)(((uint32_t)esp_timer_get_time() - startUs) / 1000U);
+    return ms < 1 ? 1 : ms;
   }
   return -1;
 }
@@ -154,7 +263,9 @@ static int probeDnsUdp53(const char* serverIp, const char* qname, bool allowNxdo
   uint32_t deadline = millis() + DNS_TIMEOUT_MS;
   while ((int32_t)(millis() - deadline) < 0) {
     int packetSize = udp.parsePacket();
-    if (packetSize >= 12) {
+    if (packetSize > 0 && packetSize < 12) {
+      udp.flush();
+    } else if (packetSize >= 12) {
       uint8_t resp[256];
       int rlen = udp.read(resp, sizeof(resp));
       if (rlen >= 12) {
@@ -191,15 +302,33 @@ static void jsonEscape(const char* src, char* dst, size_t dstLen) {
   dst[j] = '\0';
 }
 
-static void runProbeCycle() {
+static void formatIp(IPAddress ip, char* dst, size_t dstLen) {
+  snprintf(dst, dstLen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+}
+
+static void formatBssid(const uint8_t* bssid, char* dst, size_t dstLen) {
+  if (!bssid) {
+    dst[0] = '\0';
+    return;
+  }
+  snprintf(dst, dstLen, "%02X:%02X:%02X:%02X:%02X:%02X",
+           bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+}
+
+static void runProbeCycle(bool serviceHttp) {
   esp_task_wdt_reset();
   sampleSeq++;
 
   bool wifiConn = (WiFi.status() == WL_CONNECTED);
   int rssi = wifiConn ? WiFi.RSSI() : 0;
   int channel = wifiConn ? WiFi.channel() : 0;
-  String ipStr = wifiConn ? WiFi.localIP().toString() : "";
-  String bssidStr = wifiConn ? WiFi.BSSIDstr() : "";
+
+  char ipBuf[16] = "";
+  char bssidBuf[18] = "";
+  if (wifiConn) {
+    formatIp(WiFi.localIP(), ipBuf, sizeof(ipBuf));
+    formatBssid(WiFi.BSSID(), bssidBuf, sizeof(bssidBuf));
+  }
 
   int gwMs = -1;
   int piMs = -1;
@@ -210,16 +339,19 @@ static void runProbeCycle() {
     gwMs = probeTcpPort(GATEWAY_IP, 80, TCP_TIMEOUT_MS);
     if (gwMs < 0) gwMs = probeTcpPort(GATEWAY_IP, 443, TCP_TIMEOUT_MS);
     esp_task_wdt_reset();
+    if (serviceHttp) server.handleClient();
 
     char qname[64];
     snprintf(qname, sizeof(qname), "hc-%lu-%04lx.cloudflare.com",
              (unsigned long)sampleSeq, (unsigned long)(esp_random() & 0xFFFF));
     piMs = probeDnsUdp53(PIHOLE_IP, qname, true);
     esp_task_wdt_reset();
+    if (serviceHttp) server.handleClient();
 
     upMs = probeDnsUdp53(UPSTREAM_IP, "cloudflare.com", false);
     if (upMs < 0) upMs = probeDnsUdp53(UPSTREAM_ALT_IP, "cloudflare.com", false);
     esp_task_wdt_reset();
+    if (serviceHttp) server.handleClient();
 
     wanMs = probeTcpPort(UPSTREAM_IP, 443, TCP_TIMEOUT_MS);
     if (wanMs < 0) wanMs = probeTcpPort(UPSTREAM_ALT_IP, 443, TCP_TIMEOUT_MS);
@@ -242,9 +374,11 @@ static void runProbeCycle() {
   jsonEscape(WIFI_SSID, safeSsid, sizeof(safeSsid));
   uint64_t uptimeS = (uint64_t)(esp_timer_get_time() / 1000000ULL);
   const char* rst = resetReasonStr(esp_reset_reason());
+  uint32_t recCount = reconnectCount;
 
-  snprintf(
-    cachedJson, sizeof(cachedJson),
+  char nextJson[1024];
+  int n = snprintf(
+    nextJson, sizeof(nextJson),
     "{\"schema_version\":1,\"host\":\"%s\",\"status\":\"%s\","
     "\"uptime_s\":%llu,\"sample_seq\":%lu,\"reset_reason\":\"%s\",\"heap_free_bytes\":%lu,"
     "\"wifi\":{\"connected\":%s,\"ssid\":\"%s\",\"bssid\":\"%s\",\"ip\":\"%s\","
@@ -255,13 +389,16 @@ static void runProbeCycle() {
     "\"internet_ok\":%s,\"internet_ms\":%d}}",
     CANARY_HOST, overallStatus,
     (unsigned long long)uptimeS, (unsigned long)sampleSeq, rst, (unsigned long)ESP.getFreeHeap(),
-    wifiConn ? "true" : "false", safeSsid, bssidStr.c_str(), ipStr.c_str(),
-    channel, rssi, (unsigned long)reconnectCount,
+    wifiConn ? "true" : "false", safeSsid, bssidBuf, ipBuf,
+    channel, rssi, (unsigned long)recCount,
     GATEWAY_IP, gwOk ? "true" : "false", gwMs,
     PIHOLE_IP, piOk ? "true" : "false", piMs,
     UPSTREAM_IP, upOk ? "true" : "false", upMs,
     wanOk ? "true" : "false", wanMs
   );
+  if (n > 0 && (size_t)n < sizeof(nextJson)) {
+    memcpy(cachedJson, nextJson, (size_t)n + 1);
+  }
 }
 
 static void handleStatusJson() {
@@ -270,68 +407,121 @@ static void handleStatusJson() {
 }
 
 static void handleOtaUpload() {
+  // Always feed WDT during uploads so unauthenticated slow requests cannot trigger TASK_WDT.
+  esp_task_wdt_reset();
   HTTPUpload& upload = server.upload();
+
   if (upload.status == UPLOAD_FILE_START) {
-    otaAuthorized = false;
-    otaSucceeded = false;
-    if (!otaEnabled() || !server.authenticate(OTA_USER, OTA_PASSWORD)) {
+    resetOtaState();
+    otaUploadStarted = true;
+
+    if (!otaEnabled() || otaLockedOut() || !otaClientAllowed()) {
+      Serial.println("[OTA] Rejected upload (disabled, locked out, or IP denied)");
+      return;
+    }
+    if (!server.authenticate(OTA_USER, OTA_PASSWORD)) {
       Serial.println("[OTA] Rejected unauthorized upload attempt");
       return;
     }
+
     otaAuthorized = true;
     otaInProgress = true;
-    esp_task_wdt_reset();
-    Serial.printf("[OTA] Receiving %s (%u bytes)...\n",
-                  upload.filename.c_str(), (unsigned)upload.totalSize);
+    Serial.printf("[OTA] Receiving %s...\n", upload.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
       Update.printError(Serial);
-      otaAuthorized = false;
+      otaWriteFailed = true;
+      snprintf(otaFailReason, sizeof(otaFailReason), "Update.begin failed");
       otaInProgress = false;
     }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (otaAuthorized) {
-      esp_task_wdt_reset();
+    if (otaAuthorized && !otaWriteFailed && Update.isRunning()) {
+      if (otaFirstChunk) {
+        otaFirstChunk = false;
+        if (upload.currentSize == 0 || upload.buf[0] != 0xE9) {
+          Serial.println("[OTA] Invalid ESP32 firmware magic byte (expected 0xE9)");
+          Update.abort();
+          otaWriteFailed = true;
+          snprintf(otaFailReason, sizeof(otaFailReason), "Invalid ESP32 firmware image");
+          otaInProgress = false;
+          return;
+        }
+      }
       if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
         Update.printError(Serial);
+        Update.abort();
+        otaWriteFailed = true;
+        snprintf(otaFailReason, sizeof(otaFailReason), "Flash write failed");
+        otaInProgress = false;
       }
     }
   } else if (upload.status == UPLOAD_FILE_END) {
-    if (otaAuthorized) {
-      esp_task_wdt_reset();
+    if (otaAuthorized && !otaWriteFailed && Update.isRunning()) {
       otaSucceeded = Update.end(true);
       if (!otaSucceeded) {
         Update.printError(Serial);
+        snprintf(otaFailReason, sizeof(otaFailReason), "Update.end failed");
       }
     }
     otaInProgress = false;
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    if (otaAuthorized) {
+    if (otaAuthorized && Update.isRunning()) {
       Update.abort();
       Serial.println("[OTA] Upload aborted");
     }
+    otaWriteFailed = true;
+    snprintf(otaFailReason, sizeof(otaFailReason), "Upload aborted");
     otaInProgress = false;
   }
 }
 
 static void handleOtaComplete() {
-  otaInProgress = false;
   if (!otaEnabled()) {
+    resetOtaState();
     server.send(403, "text/plain", "OTA disabled (set OTA_PASSWORD in secrets.h)\n");
     return;
   }
-  if (!otaAuthorized) {
+  if (otaLockedOut()) {
+    resetOtaState();
+    server.send(429, "text/plain", "Too many failed OTA auth attempts; try again later\n");
+    return;
+  }
+  if (!otaClientAllowed()) {
+    resetOtaState();
+    server.send(403, "text/plain", "OTA forbidden from this client IP\n");
+    return;
+  }
+  // Re-verify authentication directly so non-multipart POSTs cannot reuse stale state.
+  if (!server.authenticate(OTA_USER, OTA_PASSWORD)) {
+    recordOtaAuthFailure();
+    resetOtaState();
     server.requestAuthentication();
     return;
   }
-  if (otaSucceeded && !Update.hasError()) {
+  otaAuthFailures = 0;
+
+  if (!otaUploadStarted) {
+    resetOtaState();
+    server.send(400, "text/plain", "Missing multipart firmware upload\n");
+    return;
+  }
+  if (!otaWriteFailed && otaSucceeded && !Update.hasError()) {
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", "OTA OK - rebooting\n");
+    server.client().flush();
     Serial.println("[OTA] Flash succeeded, rebooting...");
     delay(300);
     ESP.restart();
-  } else {
-    server.send(500, "text/plain", String("OTA failed: ") + Update.errorString() + "\n");
+    return;
   }
+
+  char errMsg[160];
+  if (otaFailReason[0] != '\0') {
+    snprintf(errMsg, sizeof(errMsg), "OTA failed: %s\n", otaFailReason);
+  } else {
+    snprintf(errMsg, sizeof(errMsg), "OTA failed: %s\n", Update.errorString());
+  }
+  resetOtaState();
+  server.send(500, "text/plain", errMsg);
 }
 
 void setup() {
@@ -346,7 +536,9 @@ void setup() {
     .idle_core_mask = 0,
     .trigger_panic = true,
   };
-  esp_task_wdt_reconfigure(&wdtCfg);
+  if (esp_task_wdt_reconfigure(&wdtCfg) == ESP_ERR_INVALID_STATE) {
+    esp_task_wdt_init(&wdtCfg);
+  }
   esp_task_wdt_add(NULL);
 #else
   esp_task_wdt_init(WDT_TIMEOUT_S, true);
@@ -369,10 +561,12 @@ void setup() {
     delay(250);
   }
   if (WiFi.status() != WL_CONNECTED) {
+    wifiDisconnected = true;
     disconnectedSinceMs = millis();
+    lastRetryMs = disconnectedSinceMs;
   }
 
-  runProbeCycle();
+  runProbeCycle(false);
   lastProbeMs = millis();
 
   server.on("/status.json", HTTP_GET, handleStatusJson);
@@ -391,8 +585,20 @@ void loop() {
 
   uint32_t now = millis();
 
+  if (gotIpPending) {
+    gotIpPending = false;
+    WiFi.setSleep(false);
+    char ipBuf[16];
+    formatIp(WiFi.localIP(), ipBuf, sizeof(ipBuf));
+    Serial.printf("[WIFI] Connected IP=%s RSSI=%d dBm\n", ipBuf, WiFi.RSSI());
+  }
+
   if (WiFi.status() != WL_CONNECTED) {
-    if (disconnectedSinceMs == 0) disconnectedSinceMs = now;
+    if (!wifiDisconnected) {
+      wifiDisconnected = true;
+      disconnectedSinceMs = now;
+      lastRetryMs = now; // Give setAutoReconnect() a full backoff window first
+    }
     if ((now - disconnectedSinceMs) >= WIFI_RESTART_AFTER_MS) {
       Serial.println("[WIFI] Disconnected >5m, restarting ESP32...");
       delay(100);
@@ -401,17 +607,18 @@ void loop() {
     if ((now - lastRetryMs) >= WIFI_RETRY_BACKOFF_MS) {
       lastRetryMs = now;
       Serial.println("[WIFI] Reconnecting...");
-      WiFi.disconnect(true);
+      WiFi.disconnect(false);
       delay(50);
+      WiFi.setSleep(false);
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     }
   } else {
-    disconnectedSinceMs = 0;
+    wifiDisconnected = false;
   }
 
   if (!otaInProgress && (now - lastProbeMs) >= PROBE_INTERVAL_MS) {
     lastProbeMs = now;
-    runProbeCycle();
+    runProbeCycle(true);
   }
 
   delay(10);

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Flash esp32_wifi_canary over USB (macOS / Linux) using arduino-cli.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FQBN="esp32:esp32:esp32"
+FQBN="esp32:esp32:esp32:PartitionScheme=min_spiffs"
 PORT=""
 MONITOR=false
 ESPRESSIF_URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
@@ -16,7 +16,7 @@ Compile and flash esp32_wifi_canary over USB.
 
 Options:
   --port DEVICE    Serial port (auto-detected if omitted, e.g. /dev/cu.usbserial-0001)
-  --fqbn FQBN      Board FQBN (default: esp32:esp32:esp32)
+  --fqbn FQBN      Board FQBN (default: esp32:esp32:esp32:PartitionScheme=min_spiffs)
   --monitor        Open serial monitor at 115200 baud after upload
   -h, --help       Show this help message
 EOF
@@ -61,7 +61,7 @@ if ! command -v arduino-cli >/dev/null 2>&1; then
     exit 1
 fi
 
-# 2. Check secrets.h
+# 2. Check secrets.h (POSIX [[:space:]] for macOS BSD grep compatibility)
 SECRETS_FILE="$SCRIPT_DIR/secrets.h"
 if [[ ! -f "$SECRETS_FILE" ]]; then
     echo "Error: Missing $SECRETS_FILE" >&2
@@ -69,20 +69,21 @@ if [[ ! -f "$SECRETS_FILE" ]]; then
     exit 1
 fi
 
-if grep -qE '^\s*#define\s+WIFI_PASSWORD\s+"CHANGE_ME"' "$SECRETS_FILE"; then
-    echo "Error: WIFI_PASSWORD in $SECRETS_FILE is still set to CHANGE_ME." >&2
+if ! grep -qE '^[[:space:]]*#define[[:space:]]+WIFI_PASSWORD[[:space:]]+"[^"]+"' "$SECRETS_FILE" || \
+   grep -qE '^[[:space:]]*#define[[:space:]]+WIFI_PASSWORD[[:space:]]+"CHANGE_ME"' "$SECRETS_FILE"; then
+    echo "Error: WIFI_PASSWORD in $SECRETS_FILE is missing, empty, or still CHANGE_ME." >&2
     exit 1
 fi
 
-if ! grep -qE '^\s*#define\s+OTA_PASSWORD\s+"[^"]+"' "$SECRETS_FILE" || \
-   grep -qE '^\s*#define\s+OTA_PASSWORD\s+"(|CHANGE_ME)"' "$SECRETS_FILE"; then
+if ! grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"[^"]+"' "$SECRETS_FILE" || \
+   grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"(|CHANGE_ME)"' "$SECRETS_FILE"; then
     echo "[WARN] OTA_PASSWORD is unset or CHANGE_ME in secrets.h — remote /update OTA will stay disabled."
 fi
 
 # 3. Ensure esp32:esp32 core is installed
-if ! arduino-cli core list | grep -q '^esp32:esp32'; then
+if ! arduino-cli core list | grep -qE '^esp32:esp32[[:space:]]'; then
     echo "[SETUP] Installing esp32:esp32 core..."
-    arduino-cli config init --overwrite=false >/dev/null 2>&1 || true
+    arduino-cli config init >/dev/null 2>&1 || true
     arduino-cli config add board_manager.additional_urls "$ESPRESSIF_URL" >/dev/null 2>&1 || true
     arduino-cli core update-index
     arduino-cli core install esp32:esp32

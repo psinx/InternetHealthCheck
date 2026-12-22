@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Flash esp32_wifi_canary wirelessly over HTTP OTA (POST /update) without leaking OTA_PASSWORD to ps/history.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST="192.168.1.9"
+FQBN="esp32:esp32:esp32:PartitionScheme=min_spiffs"
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+
+Compile esp32_wifi_canary and push an OTA update over HTTP (/update).
+
+Options:
+  --host IP_OR_HOST  ESP32 IP or hostname (default: 192.168.1.9)
+  --fqbn FQBN        Board FQBN (default: esp32:esp32:esp32:PartitionScheme=min_spiffs)
+  -h, --help         Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --host)
+            [[ $# -ge 2 ]] || { echo "Error: --host requires an IP or hostname" >&2; exit 1; }
+            HOST="$2"
+            shift 2
+            ;;
+        --fqbn)
+            [[ $# -ge 2 ]] || { echo "Error: --fqbn requires a value" >&2; exit 1; }
+            FQBN="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown option '$1'" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+for cmd in arduino-cli curl; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Error: $cmd is required but not installed." >&2
+        exit 1
+    fi
+done
+
+SECRETS_FILE="$SCRIPT_DIR/secrets.h"
+if [[ ! -f "$SECRETS_FILE" ]]; then
+    echo "Error: Missing $SECRETS_FILE" >&2
+    exit 1
+fi
+
+extract_macro() {
+    local name="$1"
+    sed -nE "s/^[[:space:]]*#define[[:space:]]+${name}[[:space:]]+\"([^\"]*)\".*/\1/p" "$SECRETS_FILE" | head -n1
+}
+
+OTA_USER_VAL=$(extract_macro "OTA_USER")
+[[ -z "$OTA_USER_VAL" ]] && OTA_USER_VAL="ota"
+OTA_PASS_VAL=$(extract_macro "OTA_PASSWORD")
+
+if [[ -z "$OTA_PASS_VAL" || "$OTA_PASS_VAL" == "CHANGE_ME" ]]; then
+    echo "Error: OTA_PASSWORD in $SECRETS_FILE is missing, empty, or CHANGE_ME." >&2
+    exit 1
+fi
+
+BUILD_DIR=$(mktemp -d)
+cleanup() {
+    rm -rf "$BUILD_DIR"
+}
+trap cleanup EXIT
+
+echo "[BUILD] Compiling $SCRIPT_DIR ($FQBN)..."
+arduino-cli compile --fqbn "$FQBN" --output-dir "$BUILD_DIR" "$SCRIPT_DIR"
+
+BIN_FILE="$BUILD_DIR/esp32_wifi_canary.ino.bin"
+if [[ ! -f "$BIN_FILE" ]]; then
+    echo "Error: Expected firmware binary not found at $BIN_FILE" >&2
+    exit 1
+fi
+
+echo "[OTA] Uploading $BIN_FILE to http://${HOST}/update ..."
+# Pass credentials via stdin (-K -) so OTA_PASSWORD never appears in ps or shell history.
+printf 'user = "%s:%s"\n' "$OTA_USER_VAL" "$OTA_PASS_VAL" | \
+    curl -fsS --http1.1 -H "Expect:" --connect-timeout 5 --max-time 60 -K - \
+    -F "firmware=@${BIN_FILE}" "http://${HOST}/update"
+
+echo "[WAIT] Waiting for ESP32 to reboot and rejoin Wi-Fi..."
+sleep 4
+for _ in $(seq 1 15); do
+    if status_json=$(curl -fsS --connect-timeout 2 --max-time 4 "http://${HOST}/status.json" 2>/dev/null); then
+        echo "[DONE] ESP32 back online: $status_json"
+        exit 0
+    fi
+    sleep 2
+done
+
+echo "[WARN] OTA upload succeeded, but /status.json did not respond within 34s." >&2
+exit 1

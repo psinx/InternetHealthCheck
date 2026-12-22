@@ -29,8 +29,8 @@ arduino-cli core install esp32:esp32
 ls /dev/cu.usbserial* /dev/cu.SLAB_USBtoUART*
 
 # Compile & upload
-arduino-cli compile --fqbn esp32:esp32:esp32 esp32_wifi_canary
-arduino-cli upload -p /dev/cu.usbserial-0001 --fqbn esp32:esp32:esp32 esp32_wifi_canary
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs esp32_wifi_canary
+arduino-cli upload -p /dev/cu.usbserial-0001 --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs esp32_wifi_canary
 
 # Watch boot log to grab MAC & assigned IP
 arduino-cli monitor -p /dev/cu.usbserial-0001 -c baudrate=115200
@@ -46,22 +46,25 @@ arduino-cli monitor -p /dev/cu.usbserial-0001 -c baudrate=115200
 
 ## 3. Pin IP on EdgeRouter X & Enable Polling on `blackhole`
 
-1. On your ER-X (`192.168.1.1`), reserve a static DHCP lease (e.g. `192.168.1.205`) for the ESP32's MAC address.
+1. On your ER-X (`192.168.1.1`), reserve a static DHCP lease (e.g. `192.168.1.9`) for the ESP32's MAC address.
 2. Plug the ESP32 into your dedicated Apple 5W USB-A cube (USB-A to USB-C cable).
-3. Verify `curl http://192.168.1.205/status.json` returns valid JSON, then add `--wifi-canary-url http://192.168.1.205/status.json` to `blackhole`'s `*/5` and `@reboot` cron lines.
+3. Verify `curl http://192.168.1.9/status.json` returns valid JSON, then add `--wifi-canary-url http://192.168.1.9/status.json` to `blackhole`'s `*/5` and `@reboot` cron lines.
 
 ## 4. Remote OTA Updates (Wi-Fi)
 
-After **one USB flash** with `OTA_PASSWORD` set in `esp32_wifi_canary/secrets.h`, future firmware updates can be pushed wirelessly over HTTP (`POST /update`) without unplugging the board:
+After **one USB flash** (`./esp32_wifi_canary/flash_usb.sh --monitor`) with `OTA_PASSWORD` set in `esp32_wifi_canary/secrets.h`, future firmware updates can be pushed wirelessly over HTTP (`POST /update`) without unplugging the board:
 
 ```bash
-# 1. Compile binary on your Mac
-arduino-cli compile --fqbn esp32:esp32:esp32 --output-dir /tmp/esp32_build esp32_wifi_canary
+# Recommended: compiles to a temp dir, reads OTA_PASSWORD from secrets.h via stdin, and verifies reboot
+./esp32_wifi_canary/flash_ota.sh --host 192.168.1.9
+```
 
-# 2. Flash wirelessly over Wi-Fi (replace IP and OTA_PASSWORD)
-curl -fsS -u "ota:<OTA_PASSWORD>" \
+Or manually (prompts for the password without saving it in shell history):
+```bash
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir /tmp/esp32_build esp32_wifi_canary
+curl -fsS --http1.1 -H "Expect:" --connect-timeout 5 --max-time 60 -u ota \
   -F "firmware=@/tmp/esp32_build/esp32_wifi_canary.ino.bin" \
   http://192.168.1.9/update
 ```
 
-Leaving `OTA_PASSWORD` empty or `"CHANGE_ME"` keeps `/update` disabled (`403`). If an OTA flash fails or crashes on boot, the ESP32 dual-partition bootloader rolls back to the previous working image.
+Leaving `OTA_PASSWORD` empty or `"CHANGE_ME"` keeps `/update` disabled (`403`). A failed or aborted upload leaves the running partition untouched; however, stock `arduino-esp32` bootloaders do not auto-rollback on bad `WIFI_PASSWORD` or post-boot crashes (use `flash_usb.sh` for USB recovery if needed).
