@@ -24,3 +24,4 @@ dashboard/
 __pycache__/
 *.pyc
 esp32_wifi_canary/secrets.h
+esp32_wifi_canary/.pio/

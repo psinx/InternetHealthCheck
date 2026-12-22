@@ -10,11 +10,11 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Compile esp32_wifi_canary and push an OTA update directly over LAN HTTP (/update).
+Compile esp32_wifi_canary (via arduino-cli or PlatformIO) and push an OTA update directly over LAN HTTP (/update).
 
 Options:
   --host IP_OR_HOST  ESP32 IP or hostname (default: 192.168.1.9)
-  --fqbn FQBN        Board FQBN (default: esp32:esp32:esp32:PartitionScheme=min_spiffs)
+  --fqbn FQBN        Board FQBN for arduino-cli (default: esp32:esp32:esp32:PartitionScheme=min_spiffs)
   -h, --help         Show this help message
 EOF
 }
@@ -59,12 +59,17 @@ else
     done
 fi
 
-if [[ -z "$ARDUINO_CLI" ]]; then
-    echo "Error: arduino-cli not found on PATH or inside Arduino IDE.app." >&2
+PIO_CLI=""
+if [[ -z "$ARDUINO_CLI" ]] && command -v pio >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/platformio.ini" ]]; then
+    PIO_CLI="$(command -v pio)"
+fi
+
+if [[ -z "$ARDUINO_CLI" && -z "$PIO_CLI" ]]; then
+    echo "Error: neither arduino-cli nor pio (PlatformIO) found." >&2
     if [[ "$(uname -s)" == "Darwin" ]]; then
         echo "Install with: brew install arduino-cli" >&2
     else
-        echo "Install from: https://arduino.github.io/arduino-cli/latest/installation/" >&2
+        echo "Install PlatformIO (pio) or arduino-cli." >&2
     fi
     exit 1
 fi
@@ -104,10 +109,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[BUILD] Compiling $SCRIPT_DIR ($FQBN)..."
-"$ARDUINO_CLI" compile --fqbn "$FQBN" --build-path "$BUILD_DIR/build" --output-dir "$BUILD_DIR" "$SCRIPT_DIR"
+if [[ -n "$ARDUINO_CLI" ]]; then
+    echo "[BUILD] Compiling $SCRIPT_DIR via arduino-cli ($FQBN)..."
+    "$ARDUINO_CLI" compile --fqbn "$FQBN" --build-path "$BUILD_DIR/build" --output-dir "$BUILD_DIR" "$SCRIPT_DIR"
+    BIN_FILE="$BUILD_DIR/esp32_wifi_canary.ino.bin"
+else
+    echo "[BUILD] Compiling $SCRIPT_DIR via PlatformIO (esp32dev)..."
+    "$PIO_CLI" run -d "$SCRIPT_DIR" -e esp32dev
+    BIN_FILE="$SCRIPT_DIR/.pio/build/esp32dev/firmware.bin"
+fi
 
-BIN_FILE="$BUILD_DIR/esp32_wifi_canary.ino.bin"
 if [[ ! -f "$BIN_FILE" ]]; then
     echo "Error: Expected firmware binary not found at $BIN_FILE" >&2
     exit 1
