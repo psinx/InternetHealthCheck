@@ -107,6 +107,12 @@ static bool otaEnabled() {
 }
 
 static bool otaClientAllowed() {
+  IPAddress remote = server.client().remoteIP();
+  IPAddress local = WiFi.localIP();
+  IPAddress mask = WiFi.subnetMask();
+  if (((uint32_t)remote & (uint32_t)mask) != ((uint32_t)local & (uint32_t)mask)) {
+    return false; // Reject non-LAN / routed / VPN clients
+  }
   if (strlen(OTA_ALLOWED_IP) == 0) {
     return true;
   }
@@ -114,7 +120,7 @@ static bool otaClientAllowed() {
   if (!allowed.fromString(OTA_ALLOWED_IP)) {
     return false;
   }
-  return server.client().remoteIP() == allowed;
+  return remote == allowed;
 }
 
 static bool otaLockedOut() {

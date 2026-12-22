@@ -57,9 +57,6 @@ After **one USB flash** (`./esp32_wifi_canary/flash_usb.sh --monitor`) with `OTA
 ```bash
 # Recommended: compiles to a temp dir, reads OTA_PASSWORD from secrets.h via stdin, and verifies reboot
 ./esp32_wifi_canary/flash_ota.sh --host 192.168.1.9
-
-# From inside an isolated container (tunneled through blackhole):
-./esp32_wifi_canary/flash_ota.sh --host 192.168.1.9 --via-ssh prateek@192.168.1.2
 ```
 
 Or manually (prompts for the password without saving it in shell history):
