@@ -35,6 +35,19 @@
 #ifndef OTA_ALLOWED_IP
   #define OTA_ALLOWED_IP ""
 #endif
+#ifndef STATUS_LED_PIN
+  #define STATUS_LED_PIN 2
+#endif
+#ifndef STATUS_LED_ACTIVE_HIGH
+  #define STATUS_LED_ACTIVE_HIGH 1
+#endif
+
+enum ProbeStatus : uint8_t {
+  STATUS_BOOTING = 0,
+  STATUS_HEALTHY,
+  STATUS_DEGRADED,
+  STATUS_OUTAGE
+};
 
 static const uint32_t PROBE_INTERVAL_MS      = 60000;
 static const uint32_t WIFI_RETRY_BACKOFF_MS  = 60000;
@@ -57,6 +70,26 @@ static volatile uint32_t disconnectedSinceMs = 0;
 static volatile bool gotIpPending = false;
 static uint32_t lastRetryMs = 0;
 static uint32_t lastProbeMs = 0;
+static ProbeStatus currentStatus = STATUS_BOOTING;
+static bool otaLedState = false;
+
+static void setLed(bool on) {
+  digitalWrite(STATUS_LED_PIN, (on == (STATUS_LED_ACTIVE_HIGH != 0)) ? HIGH : LOW);
+}
+
+static void updateStatusLed(uint32_t now) {
+  if (otaInProgress) {
+    return; // Rapid flicker driven by handleOtaUpload()
+  }
+  if (WiFi.status() != WL_CONNECTED || currentStatus == STATUS_OUTAGE) {
+    setLed(((now / 1000U) % 2U) == 0U); // Slow 1s blink on outage / Wi-Fi lost
+  } else if (currentStatus == STATUS_DEGRADED) {
+    uint32_t phase = now % 5000U;
+    setLed(phase < 100U || (phase >= 250U && phase < 350U)); // Subtle double-blip every 5s
+  } else {
+    setLed(false); // Completely dark during normal Healthy operation
+  }
+}
 
 static bool otaInProgress = false;
 static bool otaUploadStarted = false;
@@ -366,8 +399,12 @@ static void runProbeCycle(bool serviceHttp) {
   const char* overallStatus = "Healthy";
   if (!wifiConn || !gwOk || !piOk || !wanOk) {
     overallStatus = (!wifiConn || !gwOk) ? "Outage" : "Degraded";
+    currentStatus = (!wifiConn || !gwOk) ? STATUS_OUTAGE : STATUS_DEGRADED;
   } else if (rssi <= -76 || piMs >= 250 || upMs >= 200) {
     overallStatus = "Degraded";
+    currentStatus = STATUS_DEGRADED;
+  } else {
+    currentStatus = STATUS_HEALTHY;
   }
 
   char safeSsid[64];
@@ -452,6 +489,9 @@ static void handleOtaUpload() {
         otaWriteFailed = true;
         snprintf(otaFailReason, sizeof(otaFailReason), "Flash write failed");
         otaInProgress = false;
+      } else {
+        otaLedState = !otaLedState;
+        setLed(otaLedState);
       }
     }
   } else if (upload.status == UPLOAD_FILE_END) {
@@ -505,6 +545,7 @@ static void handleOtaComplete() {
     return;
   }
   if (!otaWriteFailed && otaSucceeded && !Update.hasError()) {
+    setLed(true);
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", "OTA OK - rebooting\n");
     server.client().flush();
@@ -525,6 +566,8 @@ static void handleOtaComplete() {
 }
 
 void setup() {
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  setLed(false);
   Serial.begin(115200);
   delay(200);
   Serial.printf("\n[BOOT] InternetHealthCheck Wi-Fi Canary (%s) reset=%s\n",
@@ -558,8 +601,10 @@ void setup() {
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < 15000) {
     esp_task_wdt_reset();
-    delay(250);
+    setLed(((millis() / 200U) % 2U) == 0U);
+    delay(200);
   }
+  setLed(false);
   if (WiFi.status() != WL_CONNECTED) {
     wifiDisconnected = true;
     disconnectedSinceMs = millis();
@@ -621,5 +666,6 @@ void loop() {
     runProbeCycle(true);
   }
 
+  updateStatusLed(now);
   delay(10);
 }

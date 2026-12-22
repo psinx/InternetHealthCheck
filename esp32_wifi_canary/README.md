@@ -68,3 +68,15 @@ curl -fsS --http1.1 -H "Expect:" --connect-timeout 5 --max-time 60 -u ota \
 ```
 
 Leaving `OTA_PASSWORD` empty or `"CHANGE_ME"` keeps `/update` disabled (`403`). A failed or aborted upload leaves the running partition untouched; however, stock `arduino-esp32` bootloaders do not auto-rollback on bad `WIFI_PASSWORD` or post-boot crashes (use `flash_usb.sh` for USB recovery if needed).
+
+## 5. Status LED (`GPIO 2`, Blue — Dark When Healthy)
+
+*(Note: the red LED on the ELEGOO ESP-32 is hardwired to 3.3V power and always stays on.)*
+
+| State | Blue LED (`GPIO 2`) |
+|---|---|
+| **Healthy** | **Off** (completely dark) |
+| **Boot / Joining Wi-Fi** | Fast blink (`200ms`) until connected |
+| **OTA Update (`/update`)** | Rapid flicker during upload |
+| **Degraded** *(weak RSSI, slow DNS, or WAN fail)* | Double-blip every `5s` |
+| **Outage / Wi-Fi lost** | Slow steady blink (`1s on / 1s off`) |
