@@ -583,10 +583,10 @@ payload = {
         "upstream_protocol": "UDP/53",
         "cache_busted": os.environ.get("BUST_DNS_CACHE", "false") == "true",
         "thresholds": {
-            "pihole_ms": n(os.environ.get("PIHOLE_LATENCY_WARN_MS", "150"), 150),
-            "dnscrypt_ms": n(os.environ.get("DNSCRYPT_LATENCY_WARN_MS", "200"), 200),
+            "pihole_ms": n(os.environ.get("PIHOLE_LATENCY_WARN_MS", "250"), 250),
+            "dnscrypt_ms": n(os.environ.get("DNSCRYPT_LATENCY_WARN_MS", "220"), 220),
             "upstream_ms": n(os.environ.get("UPSTREAM_LATENCY_WARN_MS", "200"), 200),
-            "loss_pct": f(os.environ.get("PACKET_LOSS_WARN_PCT", "5"), 5.0),
+            "loss_pct": f(os.environ.get("PACKET_LOSS_WARN_PCT", "20"), 20.0),
         },
     },
     "interfaces": ifaces,
@@ -664,18 +664,27 @@ poll_wifi_canary() {
         curl_ok=true
     fi
 
-    if ! RAW_JSON="$raw_json" CURL_OK="$curl_ok" PREV_FILE="$dest_file" OUT_FILE="$wifi_tmp" python3 - <<'PY_WIFI'
+    local py_events=""
+    if ! py_events=$(RAW_JSON="$raw_json" CURL_OK="$curl_ok" PREV_FILE="$dest_file" OUT_FILE="$wifi_tmp" python3 - <<'PY_WIFI'
 import datetime, json, os
 
 now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 prev_seen = ""
 prev_host = "esp32-wifi"
+prev_status = None
+prev_reachable = None
+prev_uptime_s = None
+prev_channel = None
 prev_file = os.environ.get("PREV_FILE", "")
 if prev_file and os.path.exists(prev_file):
     try:
         prev = json.load(open(prev_file, "r", encoding="utf-8"))
         prev_seen = prev.get("last_seen_ok_at") or (prev.get("polled_at", "") if prev.get("reachable") else "")
         prev_host = prev.get("host") or prev_host
+        prev_status = prev.get("status")
+        prev_reachable = prev.get("reachable")
+        prev_uptime_s = prev.get("uptime_s")
+        prev_channel = (prev.get("wifi") or {}).get("channel")
     except Exception:
         pass
 
@@ -704,10 +713,39 @@ if out is None:
 
 with open(os.environ["OUT_FILE"], "w", encoding="utf-8") as f:
     json.dump(out, f)
+
+new_status = out.get("status")
+new_wifi = out.get("wifi") or {}
+new_probes = out.get("probes") or {}
+if prev_status and new_status and new_status != prev_status:
+    if out.get("reachable"):
+        detail = (
+            f"ssid={new_wifi.get('ssid', '?')} rssi={new_wifi.get('rssi_dbm', '?')}dBm "
+            f"ch={new_wifi.get('channel', '?')} pihole={new_probes.get('pihole_dns_ms', '?')}ms"
+        )
+    else:
+        detail = out.get("poll_error", "HTTP poll failed")
+    print(f"EVENT:Status transition {prev_status} -> {new_status} ({detail})")
+
+new_uptime_s = out.get("uptime_s")
+if prev_reachable is True and out.get("reachable") is True and isinstance(prev_uptime_s, (int, float)) and isinstance(new_uptime_s, (int, float)):
+    if new_uptime_s < prev_uptime_s:
+        new_ch = new_wifi.get("channel")
+        ch_note = f", channel {prev_channel} -> {new_ch}" if prev_channel and new_ch and prev_channel != new_ch else ""
+        print(f"EVENT:Reboot detected (uptime {int(prev_uptime_s)}s -> {int(new_uptime_s)}s, reason={out.get('reset_reason', 'UNKNOWN')}{ch_note})")
 PY_WIFI
-    then
+    ); then
         rm -f "$wifi_tmp" 2>/dev/null || true
         return 1
+    fi
+
+    if [[ -n "$py_events" ]]; then
+        while IFS= read -r ev_line; do
+            [[ "$ev_line" == EVENT:* ]] || continue
+            local msg="[wifi-canary] ${ev_line#EVENT:}"
+            log "$msg"
+            syslog_alert "$msg"
+        done <<< "$py_events"
     fi
 
     chmod 644 "$wifi_tmp" 2>/dev/null || true

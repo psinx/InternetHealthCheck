@@ -853,12 +853,12 @@ ping() {
     return 0
 }
 
-# Mock dig with high Pi-hole latency (180ms >= 150ms threshold)
+# Mock dig with high Pi-hole latency (280ms >= 250ms threshold)
 dig() {
     echo ";; status: NOERROR"
     echo ";; ANSWER: 1"
     if [[ "$*" =~ "@127.0.0.1" && "$*" =~ "-p 53" ]]; then
-        echo ";; Query time: 180 msec"
+        echo ";; Query time: 280 msec"
         return 0
     elif [[ "$*" =~ "@127.0.0.1" && "$*" =~ "-p 5053" ]]; then
         echo ";; Query time: 20 msec"
@@ -885,7 +885,7 @@ eth0 = d['interfaces']['eth0']
 assert eth0['degraded'] is True, f'Expected eth0 degraded=True, got {eth0[\"degraded\"]}'
 assert 'High Pi-hole latency' in eth0['degradation_reason'], f'Expected High Pi-hole latency reason, got {eth0[\"degradation_reason\"]}'
 "; then
-        assert_pass "High Pi-hole latency (180ms) triggers Degraded status and degraded=True"
+        assert_pass "High Pi-hole latency (280ms) triggers Degraded status and degraded=True"
     else
         assert_fail "High Pi-hole latency did not trigger Degraded status"
     fi
@@ -1239,7 +1239,7 @@ test_34_wifi_canary_poll_and_unreachable_fallback() {
 
     local mock_json="$TEST_HOME/mock_esp32.json"
     cat > "$mock_json" << 'JSONEOF'
-{"schema_version":1,"host":"esp32-wifi","status":"Healthy","wifi":{"connected":true,"ssid":"TINDA","rssi_dbm":-58,"reconnect_count":0},"probes":{"gateway_ok":true,"gateway_ms":2,"pihole_dns_ok":true,"pihole_dns_ms":18,"upstream_dns_ok":true,"upstream_dns_ms":21,"internet_ok":true,"internet_ms":14}}
+{"schema_version":1,"host":"esp32-wifi","status":"Healthy","uptime_s":1000,"wifi":{"connected":true,"ssid":"TINDA","channel":9,"rssi_dbm":-58,"reconnect_count":0},"probes":{"gateway_ok":true,"gateway_ms":2,"pihole_dns_ok":true,"pihole_dns_ms":18,"upstream_dns_ok":true,"upstream_dns_ms":21,"internet_ok":true,"internet_ms":14}}
 JSONEOF
 
     cat > /tmp/test_wifi_poll.sh << TESTEOF
@@ -1264,22 +1264,47 @@ assert d['reachable'] is True and d['status'] == 'Healthy' and d['last_seen_ok_a
 set -e
 source "$SCRIPT_PATH"
 REDUCE_DISK_WEAR=false
+LOG_FILE="$TEST_LOG_FILE"
+LOG_TO_FILE=true
 poll_wifi_canary "file://$TEST_HOME/missing_esp32.json" "$TEST_HOME"
 TESTEOF
     chmod +x /tmp/test_wifi_fail.sh
     SCRIPT_PATH="$SCRIPT_PATH" bash /tmp/test_wifi_fail.sh
 
+    local mock_reboot_json="$TEST_HOME/esp32_reboot.json"
+    cat > "$mock_reboot_json" << 'JSONEOF'
+{"schema_version":1,"host":"esp32-wifi","status":"Healthy","uptime_s":45,"sample_seq":1,"reset_reason":"SW","heap_free_bytes":227760,"wifi":{"connected":true,"ssid":"TINDA","ip":"192.168.1.9","channel":1,"rssi_dbm":-53,"reconnect_count":0},"probes":{"gateway_ip":"192.168.1.1","gateway_ok":true,"gateway_ms":3,"pihole_target":"192.168.1.2:53","pihole_dns_ok":true,"pihole_dns_ms":25,"upstream_target":"1.1.1.1","upstream_dns_ok":true,"upstream_dns_ms":20,"internet_ok":true,"internet_ms":19}}
+JSONEOF
+
+    cat > /tmp/test_wifi_reboot.sh << TESTEOF
+#!/bin/bash
+set -e
+source "$SCRIPT_PATH"
+REDUCE_DISK_WEAR=false
+LOG_FILE="$TEST_LOG_FILE"
+LOG_TO_FILE=true
+# First seed Healthy uptime=1000, then poll rebooted payload uptime=45
+poll_wifi_canary "file://$mock_json" "$TEST_HOME"
+poll_wifi_canary "file://$mock_reboot_json" "$TEST_HOME"
+TESTEOF
+    chmod +x /tmp/test_wifi_reboot.sh
+    SCRIPT_PATH="$SCRIPT_PATH" bash /tmp/test_wifi_reboot.sh
+
     if [[ "$ok1" == "true" ]] && python3 -c "
 import json
 d = json.load(open('$TEST_HOME/wifi_canary_status.json'))
-assert d['reachable'] is False and d['status'] == 'Unreachable' and d['last_seen_ok_at']
+assert d['reachable'] is True and d['uptime_s'] == 45
+log_txt = open('$TEST_LOG_FILE').read()
+assert '[wifi-canary] Status transition Healthy -> Unreachable' in log_txt, log_txt
+assert '[wifi-canary] Status transition Unreachable -> Healthy' in log_txt, log_txt
+assert '[wifi-canary] Reboot detected (uptime 1000s -> 45s, reason=SW' in log_txt, log_txt
 "; then
-        assert_pass "poll_wifi_canary handles live JSON and Unreachable fallback preserving last_seen_ok_at"
+        assert_pass "poll_wifi_canary handles live JSON, Unreachable fallback, and logs transitions/reboots"
     else
         assert_fail "poll_wifi_canary test failed"
     fi
 
-    rm -f /tmp/test_wifi_poll.sh /tmp/test_wifi_fail.sh
+    rm -f /tmp/test_wifi_poll.sh /tmp/test_wifi_fail.sh /tmp/test_wifi_reboot.sh
     cleanup_test_env
 }
 

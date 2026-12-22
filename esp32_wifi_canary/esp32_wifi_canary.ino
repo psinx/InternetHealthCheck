@@ -219,7 +219,7 @@ static void runProbeCycle() {
   const char* overallStatus = "Healthy";
   if (!wifiConn || !gwOk || !piOk || !wanOk) {
     overallStatus = (!wifiConn || !gwOk) ? "Outage" : "Degraded";
-  } else if (rssi <= -76 || piMs >= 150 || upMs >= 200) {
+  } else if (rssi <= -76 || piMs >= 250 || upMs >= 200) {
     overallStatus = "Degraded";
   }
 

@@ -126,10 +126,10 @@ detect_state_change() {
     local last_conn last_dns last_pi_ok last_dc_ok last_cf_ok last_pi_lat last_dc_lat last_cf_lat last_loss
     IFS=',' read -r _ _ last_conn last_dns last_pi_ok last_dc_ok last_cf_ok last_pi_lat last_dc_lat last_cf_lat last_loss _ <<< "$last_entry"
 
-    local pi_warn="${PIHOLE_LATENCY_WARN_MS:-150}"
-    local dc_warn="${DNSCRYPT_LATENCY_WARN_MS:-200}"
+    local pi_warn="${PIHOLE_LATENCY_WARN_MS:-250}"
+    local dc_warn="${DNSCRYPT_LATENCY_WARN_MS:-220}"
     local up_warn="${UPSTREAM_LATENCY_WARN_MS:-200}"
-    local loss_warn="${PACKET_LOSS_WARN_PCT:-5}"
+    local loss_warn="${PACKET_LOSS_WARN_PCT:-20}"
 
     local last_degraded=false
     if [[ "$last_conn" == "OK" && "$last_dns" == "true" ]]; then

@@ -467,7 +467,7 @@
         const cIfaces = Object.entries(canary.interfaces).filter(([, d]) => d && d.state !== 'unused' && d.admin_up !== false);
         const activePair = cIfaces.find(([, d]) => d.connectivity === 'OK') || cIfaces[0] || [null, null];
         const [activeName, cActive] = activePair;
-        const cThresholds = (cMeta && cMeta.thresholds) || { pihole_ms: 150, upstream_ms: 200, loss_pct: 5 };
+        const cThresholds = (cMeta && cMeta.thresholds) || { pihole_ms: 250, upstream_ms: 200, loss_pct: 20 };
 
         // Card 1: Canary Host
         const hostEl = document.getElementById('canary-node-host');
@@ -622,7 +622,7 @@
             wifi.reachable === false ? null : wProbes.pihole_dns_ok,
             wProbes.pihole_target || '192.168.1.2:53',
             wProbes.pihole_dns_ms,
-            150,
+            250,
             wifi.reachable === false ? 'Unreachable' : 'Untested'
         );
 
@@ -723,7 +723,7 @@
         }
 
         const meta = (data && data.metadata) || {};
-        const thresholds = meta.thresholds || { pihole_ms: 150, dnscrypt_ms: 200, upstream_ms: 200, loss_pct: 5 };
+        const thresholds = meta.thresholds || { pihole_ms: 250, dnscrypt_ms: 220, upstream_ms: 200, loss_pct: 20 };
         const skipDc = Boolean(meta.skip_dnscrypt);
         const allDown = configuredEntries.length > 0 && configuredEntries.every(([, d]) => d.connectivity === 'DOWN');
 
@@ -881,7 +881,7 @@
 
         const meta = data.metadata || {};
         currentMetadata = meta;
-        const thresholds = meta.thresholds || { pihole_ms: 150, dnscrypt_ms: 200, upstream_ms: 200, loss_pct: 5 };
+        const thresholds = meta.thresholds || { pihole_ms: 250, dnscrypt_ms: 220, upstream_ms: 200, loss_pct: 20 };
         const skipDc = Boolean(meta.skip_dnscrypt);
 
         const { ifaceEntries, configuredEntries, activeIface } = selectConfiguredAndActive(data);

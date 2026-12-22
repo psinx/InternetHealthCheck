@@ -119,10 +119,10 @@ class InterfaceHourState:
         if conn == "UNUSED":
             return
 
-        pi_warn = thresholds.get("pihole_ms", 150)
-        dc_warn = thresholds.get("dnscrypt_ms", 200)
+        pi_warn = thresholds.get("pihole_ms", 250)
+        dc_warn = thresholds.get("dnscrypt_ms", 220)
         up_warn = thresholds.get("upstream_ms", 200)
-        loss_warn = thresholds.get("loss_pct", 5)
+        loss_warn = thresholds.get("loss_pct", 20)
 
         slow_now: Set[str] = set(slow_hints) if slow_hints else set()
         if pi_ok is True and pi_lat >= pi_warn:
@@ -415,10 +415,10 @@ def build_telemetry_payload(
     interfaces = live_data.get("interfaces", {})
     skip_dnscrypt = bool(metadata.get("skip_dnscrypt", False))
     thresholds = metadata.get("thresholds", {
-        "pihole_ms": 150,
-        "dnscrypt_ms": 200,
+        "pihole_ms": 250,
+        "dnscrypt_ms": 220,
         "upstream_ms": 200,
-        "loss_pct": 5,
+        "loss_pct": 20,
     })
 
     system_status = compute_system_status(interfaces)
@@ -505,10 +505,10 @@ def build_telemetry_payload(
             pi_ok=ev["pi_ok"],
             dns_ok=ev["dns_ok"],
             cf_ok=ev["cf_ok"],
-            pi_lat=int(thresholds.get("pihole_ms", 150)) if "pihole" in ev["slow_hints"] else 0,
-            dns_lat=int(thresholds.get("dnscrypt_ms", 200)) if "dnscrypt" in ev["slow_hints"] else 0,
+            pi_lat=int(thresholds.get("pihole_ms", 250)) if "pihole" in ev["slow_hints"] else 0,
+            dns_lat=int(thresholds.get("dnscrypt_ms", 220)) if "dnscrypt" in ev["slow_hints"] else 0,
             cf_lat=int(thresholds.get("upstream_ms", 200)) if "cloudflare" in ev["slow_hints"] else 0,
-            loss=float(thresholds.get("loss_pct", 5)) if ev["kind"] == "degraded" and not ev["slow_hints"] else 0.0,
+            loss=float(thresholds.get("loss_pct", 20)) if ev["kind"] == "degraded" and not ev["slow_hints"] else 0.0,
             client_ok=ev["client_ok"],
             thresholds=thresholds,
             skip_dnscrypt=skip_dnscrypt,
@@ -668,10 +668,10 @@ def build_telemetry_payload(
         cf_lat = entry["cf_lat"]
         loss = entry["loss"]
         is_deg = (
-            (entry["pi_ok"] is True and pi_lat >= thresholds.get("pihole_ms", 150))
-            or (not skip_dnscrypt and entry["dns_ok"] is True and dns_lat >= thresholds.get("dnscrypt_ms", 200))
+            (entry["pi_ok"] is True and pi_lat >= thresholds.get("pihole_ms", 250))
+            or (not skip_dnscrypt and entry["dns_ok"] is True and dns_lat >= thresholds.get("dnscrypt_ms", 220))
             or (entry["cf_ok"] is True and cf_lat >= thresholds.get("upstream_ms", 200))
-            or (entry["conn"] == "OK" and loss >= thresholds.get("loss_pct", 5))
+            or (entry["conn"] == "OK" and loss >= thresholds.get("loss_pct", 20))
         )
         if entry["conn"] == "DOWN" or entry["dns"] == "false" or is_deg:
             iface = entry["iface"]
@@ -680,9 +680,9 @@ def build_telemetry_payload(
                 is_outage = True
             if is_deg and entry["conn"] == "OK" and entry["dns"] == "true":
                 badge = "Warning"
-                if pi_lat >= thresholds.get("pihole_ms", 150):
+                if pi_lat >= thresholds.get("pihole_ms", 250):
                     deg_txt = f"{pi_lat}ms Pi-hole"
-                elif not skip_dnscrypt and dns_lat >= thresholds.get("dnscrypt_ms", 200):
+                elif not skip_dnscrypt and dns_lat >= thresholds.get("dnscrypt_ms", 220):
                     deg_txt = f"{dns_lat}ms dnscrypt"
                 elif cf_lat >= thresholds.get("upstream_ms", 200):
                     deg_txt = f"{cf_lat}ms Upstream"

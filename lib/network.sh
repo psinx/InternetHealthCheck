@@ -295,7 +295,7 @@ check_connectivity() {
         loss=$(echo "$PING_RAW_OUT" | grep -oE '[0-9]+(\.[0-9]+)?% packet loss' | head -n1 | sed 's/%.*//')
         CONNECTIVITY_LOSS=${loss:-0}
 
-        local loss_warn="${PACKET_LOSS_WARN_PCT:-5}"
+        local loss_warn="${PACKET_LOSS_WARN_PCT:-20}"
         local is_loss_warn=0
         is_loss_warn=$(awk -v l="$CONNECTIVITY_LOSS" -v w="$loss_warn" 'BEGIN { print (l >= w) ? 1 : 0 }' 2>/dev/null || echo 0)
         if (( is_loss_warn == 1 )); then
@@ -511,8 +511,8 @@ check_dns_chain() {
     # Aggregate DNS status
     DNS_DEGRADED=false
     DNS_DEGRADED_REASON=""
-    local pi_warn="${PIHOLE_LATENCY_WARN_MS:-150}"
-    local dc_warn="${DNSCRYPT_LATENCY_WARN_MS:-200}"
+    local pi_warn="${PIHOLE_LATENCY_WARN_MS:-250}"
+    local dc_warn="${DNSCRYPT_LATENCY_WARN_MS:-220}"
     local up_warn="${UPSTREAM_LATENCY_WARN_MS:-200}"
 
     local upstream_healthy="false"
