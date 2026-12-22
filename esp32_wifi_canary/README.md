@@ -9,9 +9,15 @@ cp esp32_wifi_canary/secrets.h.example esp32_wifi_canary/secrets.h
 # Edit esp32_wifi_canary/secrets.h and set WIFI_PASSWORD and OTA_PASSWORD (never committed)
 ```
 
-## 2. Flash from macOS (`arduino-cli` or Arduino IDE)
+## 2. Flash from macOS (`flash_usb.sh`, `arduino-cli`, or Arduino IDE)
 
-### Option A: `arduino-cli` (fastest)
+### Option A: One-command USB script (recommended)
+```bash
+./esp32_wifi_canary/flash_usb.sh --monitor
+```
+Auto-detects the CP2102 serial port, installs the `esp32:esp32` core if missing, validates `secrets.h`, compiles, flashes, and opens the `115200` baud serial monitor. Pass `--port /dev/cu.usbserial-0001` if multiple serial devices are attached.
+
+### Option B: Manual `arduino-cli`
 ```bash
 brew install arduino-cli
 arduino-cli config init
@@ -30,7 +36,7 @@ arduino-cli upload -p /dev/cu.usbserial-0001 --fqbn esp32:esp32:esp32 esp32_wifi
 arduino-cli monitor -p /dev/cu.usbserial-0001 -c baudrate=115200
 ```
 
-### Option B: Arduino IDE
+### Option C: Arduino IDE
 1. Add `https://espressif.github.io/arduino-esp32/package_esp32_index.json` in **Settings → Additional Boards Manager URLs**, then install **esp32 by Espressif Systems**.
 2. Open `esp32_wifi_canary/esp32_wifi_canary.ino`.
 3. Select **Board: ESP32 Dev Module** and your **CP2102 Port** (`/dev/cu.usbserial-*`), then click **Upload**.
