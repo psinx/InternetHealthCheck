@@ -72,6 +72,7 @@ static uint32_t lastRetryMs = 0;
 static uint32_t lastProbeMs = 0;
 static ProbeStatus currentStatus = STATUS_BOOTING;
 static bool otaLedState = false;
+static bool otaInProgress = false;
 
 static void setLed(bool on) {
   digitalWrite(STATUS_LED_PIN, (on == (STATUS_LED_ACTIVE_HIGH != 0)) ? HIGH : LOW);
@@ -91,7 +92,6 @@ static void updateStatusLed(uint32_t now) {
   }
 }
 
-static bool otaInProgress = false;
 static bool otaUploadStarted = false;
 static bool otaAuthorized = false;
 static bool otaWriteFailed = false;
