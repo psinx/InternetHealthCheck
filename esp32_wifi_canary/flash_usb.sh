@@ -92,7 +92,7 @@ if ! grep -qE '^[[:space:]]*#define[[:space:]]+WIFI_PASSWORD[[:space:]]+"[^"]+"'
 fi
 
 if ! grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"[^"]+"' "$SECRETS_FILE" || \
-   grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"(|CHANGE_ME)"' "$SECRETS_FILE"; then
+   grep -qE '^[[:space:]]*#define[[:space:]]+OTA_PASSWORD[[:space:]]+"CHANGE_ME"' "$SECRETS_FILE"; then
     echo "[WARN] OTA_PASSWORD is unset or CHANGE_ME in secrets.h — remote /update OTA will stay disabled."
 fi
 

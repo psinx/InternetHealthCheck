@@ -65,9 +65,9 @@ static char cachedJson[1024] = "{\"schema_version\":1,\"host\":\"" CANARY_HOST "
 static uint32_t sampleSeq = 0;
 static volatile uint32_t reconnectCount = 0;
 static volatile bool everConnected = false;
-static volatile bool wifiDisconnected = false;
-static volatile uint32_t disconnectedSinceMs = 0;
 static volatile bool gotIpPending = false;
+static bool wifiDisconnected = false;
+static uint32_t disconnectedSinceMs = 0;
 static uint32_t lastRetryMs = 0;
 static uint32_t lastProbeMs = 0;
 static ProbeStatus currentStatus = STATUS_BOOTING;
@@ -172,15 +172,7 @@ static void onWiFiEvent(WiFiEvent_t event) {
         reconnectCount = reconnectCount + 1;
       }
       everConnected = true;
-      wifiDisconnected = false;
-      disconnectedSinceMs = 0;
       gotIpPending = true;
-      break;
-    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
-      if (!wifiDisconnected) {
-        wifiDisconnected = true;
-        disconnectedSinceMs = millis();
-      }
       break;
     default:
       break;
@@ -413,7 +405,7 @@ static void runProbeCycle(bool serviceHttp) {
   const char* rst = resetReasonStr(esp_reset_reason());
   uint32_t recCount = reconnectCount;
 
-  char nextJson[1024];
+  static char nextJson[1024];
   int n = snprintf(
     nextJson, sizeof(nextJson),
     "{\"schema_version\":1,\"host\":\"%s\",\"status\":\"%s\","
